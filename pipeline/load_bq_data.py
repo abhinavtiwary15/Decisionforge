@@ -1,87 +1,72 @@
 #!/usr/bin/env python3
-"""
-Load GST Synthetic Datasets to BigQuery
+"""Load synthetic PR and GSTR-2B CSVs into empty tables of a staging dataset."""
 
-This script loads the generated 50k row CSV datasets into Google Cloud BigQuery.
-It creates two tables:
-1. purchase_register_raw
-2. gstr2b_raw
-under the gst_notices dataset in the decisionforge-501312 project.
-"""
+import argparse
+import csv
+import re
+from pathlib import Path
 
-import sys
-from google.cloud import bigquery
 
-def load_csv_to_bq(client, file_path, table_id, schema):
-    print(f"Loading {file_path} into table {table_id}...")
-    
-    # Configure the load job
-    job_config = bigquery.LoadJobConfig(
-        schema=schema,
-        skip_leading_rows=1,
-        source_format=bigquery.SourceFormat.CSV,
-        write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE,
-    )
-    
-    with open(file_path, "rb") as source_file:
-        load_job = client.load_table_from_file(
-            source_file, table_id, job_config=job_config
-        )
-        
-    # Wait for the job to complete
-    load_job.result()
-    print(f"Loaded {load_job.output_rows} rows successfully into {table_id}.")
-    return load_job.output_rows
+PR_FIELDS = (
+    ("invoice_id", "STRING"), ("vendor_gstin", "STRING"), ("vendor_name", "STRING"),
+    ("invoice_date", "DATE"), ("invoice_number", "STRING"), ("taxable_value", "NUMERIC"),
+    ("cgst", "NUMERIC"), ("sgst", "NUMERIC"), ("igst", "NUMERIC"),
+    ("total_itc_claimed", "NUMERIC"), ("client_gstin", "STRING"), ("source_row_number", "INT64"),
+)
+B_FIELDS = (
+    ("gstr2b_id", "STRING"), ("vendor_gstin", "STRING"), ("invoice_number", "STRING"),
+    ("invoice_date", "DATE"), ("taxable_value", "NUMERIC"), ("cgst", "NUMERIC"),
+    ("sgst", "NUMERIC"), ("igst", "NUMERIC"), ("itc_available", "NUMERIC"),
+    ("filing_period", "STRING"), ("recipient_gstin", "STRING"), ("source_row_number", "INT64"),
+)
+
+
+def validate_inputs(dataset, inputs):
+    if not re.fullmatch(r"[A-Za-z0-9_]+", dataset) or dataset.lower() == "gst_notices":
+        raise ValueError("Specify a separate staging dataset. The gst_notices dataset is excluded.")
+    for file, _, fields in inputs:
+        with file.open(newline="", encoding="utf-8-sig") as handle:
+            header = next(csv.reader(handle), None)
+        if header != [column for column, _ in fields]:
+            raise ValueError(f"{file} does not match the expected CSV header.")
+
 
 def main():
-    project_id = "decisionforge-501312"
-    dataset_id = "gst_notices"
-    client = bigquery.Client(project=project_id)
-    
-    # Define schemas
-    pr_schema = [
-        bigquery.SchemaField("invoice_id", "STRING"),
-        bigquery.SchemaField("vendor_gstin", "STRING"),
-        bigquery.SchemaField("vendor_name", "STRING"),
-        bigquery.SchemaField("invoice_date", "DATE"),
-        bigquery.SchemaField("invoice_number", "STRING"),
-        bigquery.SchemaField("taxable_value", "NUMERIC"),
-        bigquery.SchemaField("cgst", "NUMERIC"),
-        bigquery.SchemaField("sgst", "NUMERIC"),
-        bigquery.SchemaField("igst", "NUMERIC"),
-        bigquery.SchemaField("total_itc_claimed", "NUMERIC"),
-        bigquery.SchemaField("client_gstin", "STRING"),
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--dataset", required=True)
+    parser.add_argument("--pr", required=True, type=Path)
+    parser.add_argument("--gstr2b", required=True, type=Path)
+    parser.add_argument("--apply", action="store_true", help="Submit load jobs to the empty staging tables.")
+    args = parser.parse_args()
+    inputs = [
+        (args.pr, "purchase_register_raw", PR_FIELDS),
+        (args.gstr2b, "gstr2b_raw", B_FIELDS),
     ]
-    
-    gstr2b_schema = [
-        bigquery.SchemaField("gstr2b_id", "STRING"),
-        bigquery.SchemaField("vendor_gstin", "STRING"),
-        bigquery.SchemaField("invoice_number", "STRING"),
-        bigquery.SchemaField("invoice_date", "DATE"),
-        bigquery.SchemaField("taxable_value", "NUMERIC"),
-        bigquery.SchemaField("cgst", "NUMERIC"),
-        bigquery.SchemaField("sgst", "NUMERIC"),
-        bigquery.SchemaField("igst", "NUMERIC"),
-        bigquery.SchemaField("itc_available", "NUMERIC"),
-        bigquery.SchemaField("filing_period", "STRING"), # Stored as STRING as required
-    ]
-    
-    pr_file = "data/purchase_register_50000.csv"
-    gstr2b_file = "data/gstr2b_50000.csv"
-    
-    pr_table_id = f"{project_id}.{dataset_id}.purchase_register_raw"
-    gstr2b_table_id = f"{project_id}.{dataset_id}.gstr2b_raw"
-    
     try:
-        pr_rows = load_csv_to_bq(client, pr_file, pr_table_id, pr_schema)
-        gstr2b_rows = load_csv_to_bq(client, gstr2b_file, gstr2b_table_id, gstr2b_schema)
-        
-        print("\nAll data loaded successfully!")
-        print(f"Purchase Register Raw: {pr_rows} rows")
-        print(f"GSTR-2B Raw: {gstr2b_rows} rows")
-    except Exception as e:
-        print(f"Error during loading: {e}", file=sys.stderr)
-        sys.exit(1)
+        validate_inputs(args.dataset, inputs)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+    if not args.apply:
+        print("Validated both CSV headers. No load jobs submitted.")
+        return
+
+    from google.cloud import bigquery
+
+    client = bigquery.Client(project=args.project)
+    for file, table, fields in inputs:
+        config = bigquery.LoadJobConfig(
+            schema=[bigquery.SchemaField(name, kind) for name, kind in fields],
+            skip_leading_rows=1,
+            source_format=bigquery.SourceFormat.CSV,
+            write_disposition=bigquery.WriteDisposition.WRITE_EMPTY,
+        )
+        with file.open("rb") as handle:
+            job = client.load_table_from_file(handle, f"{args.project}.{args.dataset}.{table}", job_config=config)
+            job.result()
+        print(f"{table}: loaded {job.output_rows} rows into staging.")
+
 
 if __name__ == "__main__":
     main()

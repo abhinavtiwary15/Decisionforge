@@ -206,7 +206,7 @@ def ingest_purchase_register(
         row_missing = []
         for req in required_mapped:
             mapped_col = mapping.get(req)
-            if not mapped_col or mapped_col not in row or row[mapped_col] is None or str(row[mapped_col]).strip() == "":
+            if not mapped_col or mapped_col not in row:
                 row_missing.append(req)
                 
         if row_missing:
@@ -219,7 +219,7 @@ def ingest_purchase_register(
             continue
 
         # Extract values
-        raw_inv_num = str(row[mapping["invoice_number"]] or "").strip()
+        raw_inv_num = str(row[mapping["invoice_number"]] or "").strip().upper()
         raw_gstin = str(row[mapping["vendor_gstin"]] or "").strip()
         raw_taxable = row[mapping["taxable_value"]]
         
@@ -231,7 +231,7 @@ def ingest_purchase_register(
         raw_itc = row.get(mapping.get("total_itc_claimed")) if mapping.get("total_itc_claimed") else None
 
         # Parse numeric taxable value
-        taxable_val, err_tax = parse_float(raw_taxable, "taxable_value")
+        taxable_val, err_tax = parse_float(raw_taxable, "taxable_value") if raw_taxable is not None and str(raw_taxable).strip() else (None, None)
         if err_tax:
             issues.append({
                 "row": idx,
@@ -261,10 +261,10 @@ def ingest_purchase_register(
         igst_val, err_igst = parse_float(raw_igst, "igst")
         if err_igst: err_list.append(("igst", err_igst))
         
-        itc_val, err_itc = parse_float(raw_itc, "total_itc_claimed")
+        itc_val, err_itc = parse_float(raw_itc, "total_itc_claimed") if raw_itc is not None and str(raw_itc).strip() else (None, None)
         if err_itc: err_list.append(("total_itc_claimed", err_itc))
         
-        if not mapping.get("total_itc_claimed") and not err_cgst and not err_sgst and not err_igst:
+        if not mapping.get("total_itc_claimed") and any(value is not None and str(value).strip() for value in (raw_cgst, raw_sgst, raw_igst)) and not any((err_cgst, err_sgst, err_igst)):
             # Derive total_itc if not mapped
             itc_val = round(cgst_val + sgst_val + igst_val, 2)
 
@@ -283,6 +283,7 @@ def ingest_purchase_register(
         valid_gstin, err_gstin = validate_gstin(raw_gstin)
         
         record_dict = {
+            "source_row_number": idx - 1,
             "invoice_number": raw_inv_num,
             "vendor_gstin": raw_gstin.strip().upper(),
             "vendor_name": str(raw_name).strip() if raw_name is not None else None,

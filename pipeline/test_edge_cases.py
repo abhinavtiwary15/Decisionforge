@@ -115,6 +115,7 @@ def _b(invoice_number="INV-001", vendor_gstin="27AAAAA0000A1Z5",
     """Return a minimal GSTR-2B row dict."""
     return {
         "gstr2b_id":      "b-uuid-001",
+        "recipient_gstin": "29BBBBB1111B2Z6",
         "vendor_gstin":   vendor_gstin,
         "invoice_number": invoice_number,
         "invoice_date":   invoice_date,
@@ -131,51 +132,27 @@ def _b(invoice_number="INV-001", vendor_gstin="27AAAAA0000A1Z5",
 # Test cases
 # ---------------------------------------------------------------------------
 
+def _unknown_amount(pr, b):
+    result = score_invoice(pr, b)
+    return (
+        _check("flag_type", result.flag_type, "UNKNOWN_AMOUNT")
+        and _check("mismatch_type", result.mismatch_type, None)
+        and _check("taxable_diff", result.taxable_diff, None)
+        and _check("itc_at_risk", result.itc_at_risk, 0)
+    )
+
+
 def tc01_null_pr_taxable_value():
-    """TC-01: taxable_value is None on PR side -- must not crash; treat as 0."""
-    pr = _pr(taxable_value=None, total_itc_claimed=1_800.0)
-    b  = _b(taxable_value=10_000.0, itc_available=1_800.0, filing_period="2026-03")
-    result = score_invoice(pr, b, dup_count=1)
-    print(f"  mismatch_type : {result.mismatch_type}")
-    print(f"  taxable_diff  : {result.taxable_diff}  (expected 10000.0 -- None treated as 0)")
-    print(f"  tax_diff      : {result.tax_diff}")
-    print(f"  risk_label    : {result.risk_label}")
-    print(f"  explanation   : {result.explanation}")
-    # taxable_diff = |0 - 10000| = 10000 > 100, so AMOUNT_MISMATCH
-    ok = _check("mismatch_type", result.mismatch_type, "AMOUNT_MISMATCH")
-    ok &= _check("did not crash", True, True)
-    ok &= _check("taxable_diff", result.taxable_diff, 10_000.0)
-    return ok
+    return _unknown_amount(_pr(taxable_value=None), _b())
 
 
 def tc02_null_b_taxable_value():
-    """TC-02: taxable_value is None on GSTR-2B side -- must not crash; treat as 0."""
-    pr = _pr(taxable_value=10_000.0, total_itc_claimed=1_800.0)
-    b  = _b(taxable_value=None, itc_available=1_800.0, filing_period="2026-03")
-    result = score_invoice(pr, b, dup_count=1)
-    print(f"  mismatch_type : {result.mismatch_type}")
-    print(f"  taxable_diff  : {result.taxable_diff}  (expected 10000.0)")
-    ok = _check("mismatch_type", result.mismatch_type, "AMOUNT_MISMATCH")
-    ok &= _check("taxable_diff", result.taxable_diff, 10_000.0)
-    return ok
+    return _unknown_amount(_pr(), _b(taxable_value=None))
 
 
 def tc03_both_null_amounts():
-    """TC-03: Both sides have None amounts -- treated as 0 on both sides;
-    taxable_diff = 0, tax_diff = 0, so amounts_match = True.
-    filing_period '2026-03' matches invoice_date '2026-03-15' YYYY-MM -> CLEAN_MATCH."""
-    pr = _pr(taxable_value=None, cgst=None, sgst=None, igst=None, total_itc_claimed=None)
-    b  = _b(taxable_value=None, cgst=None, sgst=None, igst=None, itc_available=None,
-            filing_period="2026-03")
-    result = score_invoice(pr, b, dup_count=1)
-    print(f"  mismatch_type : {result.mismatch_type}")
-    print(f"  taxable_diff  : {result.taxable_diff}")
-    print(f"  tax_diff      : {result.tax_diff}")
-    print(f"  risk_label    : {result.risk_label}")
-    ok = _check("mismatch_type (both null amounts, period matches -> CLEAN_MATCH)",
-                result.mismatch_type, "CLEAN_MATCH")
-    ok &= _check("itc_at_risk", result.itc_at_risk, 0.0)
-    return ok
+    return _unknown_amount(_pr(taxable_value=None, total_itc_claimed=None),
+                           _b(taxable_value=None, itc_available=None))
 
 
 def tc04_invoice_match_different_gstin():
@@ -247,14 +224,14 @@ def tc07_duplicate_claim_dup_count_3():
     Must classify as DUPLICATE_CLAIM, not crash or produce MISSING_IN_2B."""
     pr = _pr(total_itc_claimed=5_000.0)
     b  = _b(itc_available=5_000.0, filing_period="2026-03")
-    result = score_invoice(pr, b, dup_count=3)
+    result = score_invoice(pr, None, dup_count=3, occurrence_index=2)
     print(f"  dup_count     : 3")
     print(f"  mismatch_type : {result.mismatch_type}")
     print(f"  risk_label    : {result.risk_label}")
     print(f"  explanation   : {result.explanation}")
     ok  = _check("mismatch_type", result.mismatch_type, "DUPLICATE_CLAIM")
     ok &= _check("risk_label",    result.risk_label,    "MEDIUM")
-    ok &= _check("itc_at_risk",   result.itc_at_risk,   0.0)
+    ok &= _check("itc_at_risk",   result.itc_at_risk,   5_000.0)
     # Explanation should mention the dup_count
     mentions_count = "3" in result.explanation
     ok &= _check("explanation mentions count (3)", mentions_count, True)
@@ -265,7 +242,7 @@ def tc08_duplicate_claim_dup_count_10():
     """TC-08: Stress test -- dup_count = 10.  Must still classify correctly."""
     pr = _pr(total_itc_claimed=12_000.0)
     b  = _b(itc_available=12_000.0, filing_period="2026-03")
-    result = score_invoice(pr, b, dup_count=10)
+    result = score_invoice(pr, None, dup_count=10, occurrence_index=2)
     print(f"  dup_count     : 10")
     print(f"  mismatch_type : {result.mismatch_type}")
     print(f"  explanation   : {result.explanation}")
@@ -437,19 +414,19 @@ def tc19_integration_invalid_gstin():
     print(f"  Data quality flags count: {len(dq_flags)}")
     
     # Confirm it doesn't crash, total output count matches (we had 2 distinct joined keys, so 2 results)
-    ok = _check("No crash and correct count of results", len(results), 2)
+    ok = _check("No crash and correct count of results", len(results), 3)
     
-    bad_flag_present = any(r.invoice_number == "INV-BAD" and r.mismatch_type == "INVALID_GSTIN" for r in dq_flags)
+    bad_flag_present = any(r.invoice_number == "INV-BAD" and r.flag_type == "INVALID_GSTIN" for r in dq_flags)
     ok &= _check("INV-BAD present in data_quality_flags", bad_flag_present, True)
     
     if bad_flag_present:
         bad_r = [r for r in dq_flags if r.invoice_number == "INV-BAD"][0]
         print(f"    Validation error: '{bad_r.validation_error}'")
-        ok &= _check("Validation error mentions length / 15 chars", "exactly 15" in str(bad_r.validation_error).lower() or "length" in str(bad_r.validation_error).lower(), True)
+        ok &= _check("Validation error describes invalid GSTIN", "structurally invalid" in bad_r.validation_error, True)
     
     # (b) does NOT appear in reconciliation_risk_ranked
     # reconciliation_risk_ranked excludes INVALID_GSTIN / DATA_QUALITY rows.
-    risk_ranked = [r for r in results if r.risk_label not in ("DATA_QUALITY", "NONE")]
+    risk_ranked = [r for r in results if r.risk_label is not None]
     print(f"  Risk ranked results count: {len(risk_ranked)}")
     bad_in_risk_ranked = any(r.invoice_number == "INV-BAD" for r in risk_ranked)
     ok &= _check("INV-BAD NOT in risk_ranked output", bad_in_risk_ranked, False)

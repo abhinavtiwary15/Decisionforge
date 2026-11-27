@@ -141,7 +141,7 @@ function ingestPurchaseRegisterJs(filePath, mapping) {
     const rowMissing = [];
     requiredMapped.forEach(req => {
       const mappedCol = mapping[req];
-      if (!mappedCol || row[mappedCol] === undefined || row[mappedCol] === null || String(row[mappedCol]).trim() === '') {
+      if (!mappedCol || !Object.hasOwn(row, mappedCol)) {
         rowMissing.push(req);
       }
     });
@@ -156,7 +156,7 @@ function ingestPurchaseRegisterJs(filePath, mapping) {
       return;
     }
 
-    const rawInvNum = String(row[mapping.invoice_number] || '').trim();
+    const rawInvNum = String(row[mapping.invoice_number] || '').trim().toUpperCase();
     const rawGstin = String(row[mapping.vendor_gstin] || '').trim();
     const rawTaxable = row[mapping.taxable_value];
 
@@ -167,7 +167,7 @@ function ingestPurchaseRegisterJs(filePath, mapping) {
     const rawIgst = mapping.igst ? row[mapping.igst] : null;
     const rawItc = mapping.total_itc_claimed ? row[mapping.total_itc_claimed] : null;
 
-    const [taxableVal, errTax] = parseFloatVal(rawTaxable, 'taxable_value');
+    const [taxableVal, errTax] = String(rawTaxable ?? '').trim() ? parseFloatVal(rawTaxable, 'taxable_value') : [null, null];
     if (errTax) {
       issues.push({ row: rowNum, invoice_number: rawInvNum, field: 'taxable_value', problem: errTax });
       return;
@@ -190,10 +190,11 @@ function ingestPurchaseRegisterJs(filePath, mapping) {
     const [igstVal, errIgst] = parseFloatVal(rawIgst, 'igst');
     if (errIgst) errList.push(['igst', errIgst]);
 
-    let [itcVal, errItc] = parseFloatVal(rawItc, 'total_itc_claimed');
+    let [itcVal, errItc] = String(rawItc ?? '').trim() ? parseFloatVal(rawItc, 'total_itc_claimed') : [null, null];
     if (errItc) errList.push(['total_itc_claimed', errItc]);
 
-    if (!mapping.total_itc_claimed && !errCgst && !errSgst && !errIgst) {
+    const hasComponents = [rawCgst, rawSgst, rawIgst].some(value => String(value ?? '').trim());
+    if (!mapping.total_itc_claimed && hasComponents && !errCgst && !errSgst && !errIgst) {
       itcVal = Math.round((cgstVal + sgstVal + igstVal) * 100) / 100;
     }
 
@@ -206,6 +207,7 @@ function ingestPurchaseRegisterJs(filePath, mapping) {
 
     const validGstin = GSTIN_RE.test(rawGstin.toUpperCase());
     const recordDict = {
+      source_row_number: idx + 1,
       invoice_number: rawInvNum,
       vendor_gstin: rawGstin.trim().toUpperCase(),
       vendor_name: rawName !== null && rawName !== undefined ? String(rawName).trim() : null,

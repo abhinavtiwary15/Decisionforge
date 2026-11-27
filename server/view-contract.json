@@ -1,0 +1,6 @@
+{
+  "reconciliation_risk_ranked": ["reconciliation_id", "occurrence_index", "client_gstin", "vendor_gstin", "invoice_number", "invoice_id", "gstr2b_id", "vendor_name", "pr_invoice_date", "b_invoice_date", "pr_taxable_value", "b_taxable_value", "pr_cgst", "b_cgst", "pr_sgst", "b_sgst", "pr_igst", "b_igst", "pr_total_itc_claimed", "b_itc_available", "filing_period", "itc_variance", "mismatch_type", "itc_at_risk", "risk_label"],
+  "reconciliation_summary_by_client": ["client_gstin", "total_invoice_count", "clean_match_count", "timing_difference_count", "missing_in_2b_count", "amount_mismatch_count", "missing_in_register_count", "duplicate_claim_count", "invalid_gstin_count", "credit_adjustment_count", "pr_adjustment_itc", "b_adjustment_itc", "total_itc_at_risk"],
+  "data_quality_flags": ["reconciliation_id", "flag_type", "invoice_id", "gstr2b_id", "client_gstin", "vendor_gstin", "invoice_number", "validation_error", "source", "invoice_date"],
+  "vendor_compliance_summary": ["vendor_gstin", "vendor_name", "total_invoices", "clean_matches", "missing_in_2b", "amount_mismatches", "timing_differences", "duplicate_claims", "total_itc_at_risk", "match_rate"]
+}

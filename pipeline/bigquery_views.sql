@@ -1,241 +1,160 @@
--- BigQuery Views for GST ITC Reconciliation
--- Project: decisionforge-501312
--- Dataset: gst_notices
-
--- 1. Create reconciliation_matches view
+-- Canonical reconciliation views. Apply the recipient schema migration first.
 CREATE OR REPLACE VIEW `decisionforge-501312.gst_notices.reconciliation_matches` AS
-WITH pr_enriched AS (
+WITH pr_source AS (
   SELECT *,
-         COUNT(*) OVER (PARTITION BY client_gstin, invoice_number, vendor_gstin) AS dup_count
+    NULLIF(UPPER(TRIM(client_gstin)), '') AS recipient_key,
+    NULLIF(UPPER(TRIM(vendor_gstin)), '') AS vendor_key,
+    NULLIF(UPPER(TRIM(invoice_number)), '') AS invoice_key
   FROM `decisionforge-501312.gst_notices.purchase_register_raw`
 ),
-joined_data AS (
+b_source AS (
+  SELECT *,
+    NULLIF(UPPER(TRIM(recipient_gstin)), '') AS recipient_key,
+    NULLIF(UPPER(TRIM(vendor_gstin)), '') AS vendor_key,
+    NULLIF(UPPER(TRIM(invoice_number)), '') AS invoice_key
+  FROM `decisionforge-501312.gst_notices.gstr2b_raw`
+),
+pr_ranked AS (
+  SELECT *,
+    ROW_NUMBER() OVER (PARTITION BY recipient_key, vendor_key, invoice_key ORDER BY CASE WHEN source_row_number IS NULL THEN 1 ELSE 0 END, source_row_number, invoice_date, invoice_id) AS pr_index,
+    COUNT(*) OVER (PARTITION BY recipient_key, vendor_key, invoice_key) AS dup_count
+  FROM pr_source
+),
+b_ranked AS (
+  SELECT *,
+    ROW_NUMBER() OVER (PARTITION BY recipient_key, vendor_key, invoice_key ORDER BY CASE WHEN source_row_number IS NULL THEN 1 ELSE 0 END, source_row_number, invoice_date, gstr2b_id) AS b_index
+  FROM b_source
+),
+paired AS (
   SELECT
-    pr.invoice_id,
-    COALESCE(pr.vendor_gstin, b.vendor_gstin) AS vendor_gstin,
-    pr.vendor_name,
-    pr.invoice_date AS pr_invoice_date,
-    b.invoice_date AS b_invoice_date,
-    COALESCE(pr.invoice_number, b.invoice_number) AS invoice_number,
-    pr.taxable_value AS pr_taxable_value,
-    b.taxable_value AS b_taxable_value,
-    pr.cgst AS pr_cgst,
-    b.cgst AS b_cgst,
-    pr.sgst AS pr_sgst,
-    b.sgst AS b_sgst,
-    pr.igst AS pr_igst,
-    b.igst AS b_igst,
-    pr.total_itc_claimed AS pr_total_itc_claimed,
-    b.itc_available AS b_itc_available,
-    pr.client_gstin AS client_gstin,
-    b.gstr2b_id,
-    b.filing_period,
-    -- Classify mismatch type
-    -- IMPORTANT: rows with a malformed vendor GSTIN are DATA-QUALITY issues,
-    -- NOT financial-risk events. They are separated using the dedicated
-    -- `is_data_quality_flag` and `flag_type` columns below so that
-    -- mismatch_type ONLY ever contains the canonical financial-risk values:
-    --   CLEAN_MATCH | MISSING_IN_2B | AMOUNT_MISMATCH |
-    --   TIMING_DIFFERENCE | DUPLICATE_CLAIM | MISSING_IN_REGISTER
-    -- GSTIN regex mirrors pipeline/validators.py _GSTIN_RE exactly.
-    -- TIMING_DIFFERENCE: both rows present, amounts within Rs.100 tolerance,
-    -- but filing period does NOT match the invoice date's YYYY-MM.
-    -- AMOUNT_MISMATCH is reserved exclusively for genuine financial discrepancies.
+    COALESCE(p.recipient_key, b.recipient_key) AS client_gstin,
+    COALESCE(p.vendor_key, b.vendor_key) AS vendor_gstin,
+    COALESCE(p.invoice_key, b.invoice_key) AS invoice_number,
+    p.invoice_id, b.gstr2b_id, p.vendor_name, p.pr_index, b.b_index,
+    COALESCE(p.dup_count, 0) AS dup_count,
+    p.invoice_date AS pr_invoice_date, b.invoice_date AS b_invoice_date,
+    p.taxable_value AS pr_taxable_value, b.taxable_value AS b_taxable_value,
+    p.cgst AS pr_cgst, b.cgst AS b_cgst, p.sgst AS pr_sgst, b.sgst AS b_sgst,
+    p.igst AS pr_igst, b.igst AS b_igst,
+    p.total_itc_claimed AS pr_total_itc_claimed, b.itc_available AS b_itc_available,
+    TRIM(b.filing_period) AS filing_period
+  FROM pr_ranked AS p
+  FULL OUTER JOIN b_ranked AS b
+    ON p.recipient_key = b.recipient_key
+   AND p.vendor_key = b.vendor_key
+   AND p.invoice_key = b.invoice_key
+   AND p.pr_index = 1
+   AND b.b_index = 1
+   AND REGEXP_CONTAINS(p.recipient_key, r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
+   AND REGEXP_CONTAINS(p.vendor_key, r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$')
+),
+facts AS (
+  SELECT *,
+    ROW_NUMBER() OVER (
+      PARTITION BY client_gstin, vendor_gstin, invoice_number
+      ORDER BY CASE WHEN pr_index IS NULL THEN 1 ELSE 0 END, pr_index, b_index
+    ) AS occurrence_index,
+    ABS(pr_taxable_value - b_taxable_value) AS taxable_diff,
+    pr_total_itc_claimed - b_itc_available AS itc_variance,
+    COALESCE(pr_taxable_value < 0 OR pr_total_itc_claimed < 0 OR pr_cgst < 0 OR pr_sgst < 0 OR pr_igst < 0, FALSE) AS pr_credit,
+    COALESCE(b_taxable_value < 0 OR b_itc_available < 0 OR b_cgst < 0 OR b_sgst < 0 OR b_igst < 0, FALSE) AS b_credit,
     CASE
-      WHEN NOT REGEXP_CONTAINS(
-             UPPER(COALESCE(pr.vendor_gstin, b.vendor_gstin)),
-             r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
-           ) THEN NULL  -- data-quality row; mismatch_type is set to NULL and
-                        -- is_data_quality_flag = TRUE identifies these rows.
-      WHEN pr.invoice_number IS NOT NULL AND pr.dup_count > 1 THEN 'DUPLICATE_CLAIM'
-      WHEN pr.invoice_number IS NOT NULL AND b.invoice_number IS NULL THEN 'MISSING_IN_2B'
-      WHEN pr.invoice_number IS NULL AND b.invoice_number IS NOT NULL THEN 'MISSING_IN_REGISTER'
-      WHEN pr.invoice_number IS NOT NULL AND b.invoice_number IS NOT NULL
-           AND ABS(COALESCE(pr.taxable_value, 0) - COALESCE(b.taxable_value, 0)) <= 100
-           AND ABS(COALESCE(pr.total_itc_claimed, 0) - COALESCE(b.itc_available, 0)) <= 100
-           AND b.filing_period = FORMAT_DATE('%Y-%m', pr.invoice_date) THEN 'CLEAN_MATCH'
-      WHEN pr.invoice_number IS NOT NULL AND b.invoice_number IS NOT NULL
-           AND ABS(COALESCE(pr.taxable_value, 0) - COALESCE(b.taxable_value, 0)) <= 100
-           AND ABS(COALESCE(pr.total_itc_claimed, 0) - COALESCE(b.itc_available, 0)) <= 100
-           THEN 'TIMING_DIFFERENCE'
-      ELSE 'AMOUNT_MISMATCH'
-    END AS mismatch_type,
-    -- Dedicated data-quality columns (separate from the financial-risk taxonomy)
-    -- is_data_quality_flag = TRUE  → row has a structural GSTIN defect
-    -- flag_type                    → specific defect category (e.g. 'INVALID_GSTIN')
-    -- These columns are consumed by data_quality_flags view ONLY.
-    -- No downstream financial-risk view should read them.
-    NOT REGEXP_CONTAINS(
-      UPPER(COALESCE(pr.vendor_gstin, b.vendor_gstin)),
-      r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
-    ) AS is_data_quality_flag,
-    CASE
-      WHEN NOT REGEXP_CONTAINS(
-             UPPER(COALESCE(pr.vendor_gstin, b.vendor_gstin)),
-             r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'
-           ) THEN 'INVALID_GSTIN'
-      ELSE NULL
+      WHEN NOT COALESCE(REGEXP_CONTAINS(vendor_gstin, r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'), FALSE) THEN 'INVALID_GSTIN'
+      WHEN NOT COALESCE(REGEXP_CONTAINS(client_gstin, r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'), FALSE) THEN 'UNKNOWN_RECIPIENT'
+      WHEN invoice_number IS NULL THEN 'UNKNOWN_INVOICE'
+      WHEN (pr_index IS NOT NULL AND (pr_taxable_value IS NULL OR pr_total_itc_claimed IS NULL))
+        OR (b_index IS NOT NULL AND (b_taxable_value IS NULL OR b_itc_available IS NULL)) THEN 'UNKNOWN_AMOUNT'
+      WHEN b_index IS NOT NULL AND (
+        NOT COALESCE(REGEXP_CONTAINS(filing_period, r'^[0-9]{4}-(0[1-9]|1[0-2])$'), FALSE)
+        OR SUBSTR(filing_period, 1, 4) = '0000'
+        OR (pr_index IS NOT NULL AND pr_invoice_date IS NULL)
+      ) THEN 'UNKNOWN_PERIOD'
     END AS flag_type
-  FROM pr_enriched pr
-  FULL OUTER JOIN `decisionforge-501312.gst_notices.gstr2b_raw` b
-    ON pr.vendor_gstin = b.vendor_gstin 
-   AND pr.invoice_number = b.invoice_number
+  FROM paired
+),
+classified AS (
+  SELECT *,
+    CASE
+      WHEN flag_type IS NOT NULL OR pr_credit OR b_credit THEN NULL
+      WHEN pr_index > 1 THEN 'DUPLICATE_CLAIM'
+      WHEN b_index IS NULL THEN 'MISSING_IN_2B'
+      WHEN pr_index IS NULL THEN 'MISSING_IN_REGISTER'
+      WHEN taxable_diff > 100 OR ABS(itc_variance) > 100 THEN 'AMOUNT_MISMATCH'
+      WHEN filing_period = FORMAT_DATE('%Y-%m', pr_invoice_date) THEN 'CLEAN_MATCH'
+      ELSE 'TIMING_DIFFERENCE'
+    END AS mismatch_type
+  FROM facts
 )
 SELECT
-  *,
+  LOWER(TO_HEX(SHA256(TO_JSON_STRING([
+    COALESCE(client_gstin, ''), COALESCE(vendor_gstin, ''), COALESCE(invoice_number, ''), CAST(occurrence_index AS STRING)
+  ])))) AS reconciliation_id,
+  occurrence_index, client_gstin, vendor_gstin, invoice_number, invoice_id, gstr2b_id, vendor_name,
+  pr_invoice_date, b_invoice_date, pr_taxable_value, b_taxable_value,
+  pr_cgst, b_cgst, pr_sgst, b_sgst, pr_igst, b_igst, pr_total_itc_claimed, b_itc_available, filing_period,
+  dup_count, taxable_diff, ABS(itc_variance) AS tax_diff, itc_variance, mismatch_type,
+  flag_type, flag_type IS NOT NULL AS is_data_quality_flag,
+  pr_credit OR b_credit AS is_credit_adjustment,
+  CASE WHEN pr_credit THEN pr_total_itc_claimed END AS pr_adjustment_itc,
+  CASE WHEN b_credit THEN b_itc_available END AS b_adjustment_itc,
+  CASE WHEN mismatch_type IN ('MISSING_IN_2B', 'AMOUNT_MISMATCH', 'DUPLICATE_CLAIM')
+       THEN pr_total_itc_claimed ELSE 0 END AS itc_at_risk,
   CASE
-    WHEN mismatch_type IN ('MISSING_IN_2B', 'AMOUNT_MISMATCH') THEN COALESCE(pr_total_itc_claimed, 0)
-    ELSE 0
-  END AS itc_at_risk
-FROM joined_data;
+    WHEN mismatch_type = 'MISSING_IN_2B' AND pr_total_itc_claimed > 50000 THEN 'CRITICAL'
+    WHEN mismatch_type = 'MISSING_IN_2B' OR (mismatch_type = 'AMOUNT_MISMATCH' AND pr_total_itc_claimed > 25000) THEN 'HIGH'
+    WHEN mismatch_type IN ('AMOUNT_MISMATCH', 'DUPLICATE_CLAIM') THEN 'MEDIUM'
+    WHEN mismatch_type IN ('TIMING_DIFFERENCE', 'MISSING_IN_REGISTER') THEN 'LOW'
+    WHEN mismatch_type = 'CLEAN_MATCH' THEN 'NONE'
+  END AS risk_label
+FROM classified;
 
-
--- 2. Create reconciliation_risk_ranked view
--- Only contains rows from the canonical financial-risk taxonomy.
--- Data-quality rows (is_data_quality_flag = TRUE) are routed to
--- data_quality_flags and are completely excluded here — risk_label
--- therefore only ever holds: CRITICAL | HIGH | MEDIUM | LOW | NONE
 CREATE OR REPLACE VIEW `decisionforge-501312.gst_notices.reconciliation_risk_ranked` AS
-WITH ranked_raw AS (
-  SELECT
-    *,
-    CASE
-      WHEN mismatch_type = 'MISSING_IN_2B' AND itc_at_risk > 50000 THEN 'CRITICAL'
-      WHEN mismatch_type = 'MISSING_IN_2B' OR (mismatch_type = 'AMOUNT_MISMATCH' AND itc_at_risk > 25000) THEN 'HIGH'
-      WHEN (mismatch_type = 'AMOUNT_MISMATCH' AND itc_at_risk <= 25000) OR mismatch_type = 'DUPLICATE_CLAIM' THEN 'MEDIUM'
-      WHEN mismatch_type IN ('TIMING_DIFFERENCE', 'MISSING_IN_REGISTER') THEN 'LOW'
-      WHEN mismatch_type = 'CLEAN_MATCH' THEN 'NONE'
-      ELSE NULL
-    END AS risk_label
-  FROM `decisionforge-501312.gst_notices.reconciliation_matches`
-  WHERE is_data_quality_flag = FALSE  -- exclude GSTIN-defect rows; they live in data_quality_flags
-)
 SELECT *
-FROM ranked_raw
-WHERE risk_label IS NOT NULL
-ORDER BY 
-  CASE risk_label
-    WHEN 'CRITICAL' THEN 1
-    WHEN 'HIGH' THEN 2
-    WHEN 'MEDIUM' THEN 3
-    WHEN 'LOW' THEN 4
-    WHEN 'NONE' THEN 5
-  END,
-  itc_at_risk DESC;
+FROM `decisionforge-501312.gst_notices.reconciliation_matches`
+WHERE risk_label IS NOT NULL;
 
-
--- 3. Create reconciliation_summary_by_client view
 CREATE OR REPLACE VIEW `decisionforge-501312.gst_notices.reconciliation_summary_by_client` AS
 SELECT
   client_gstin,
-  COUNT(*) AS total_invoice_count,
+  COUNTIF(risk_label IS NOT NULL) AS total_invoice_count,
   COUNTIF(mismatch_type = 'CLEAN_MATCH') AS clean_match_count,
   COUNTIF(mismatch_type = 'TIMING_DIFFERENCE') AS timing_difference_count,
   COUNTIF(mismatch_type = 'MISSING_IN_2B') AS missing_in_2b_count,
   COUNTIF(mismatch_type = 'AMOUNT_MISMATCH') AS amount_mismatch_count,
   COUNTIF(mismatch_type = 'MISSING_IN_REGISTER') AS missing_in_register_count,
   COUNTIF(mismatch_type = 'DUPLICATE_CLAIM') AS duplicate_claim_count,
-  -- Data-quality defects counted via is_data_quality_flag, NOT mismatch_type,
-  -- so they never contaminate the canonical mismatch_type column.
-  COUNTIF(is_data_quality_flag = TRUE) AS invalid_gstin_count,
+  COUNTIF(flag_type = 'INVALID_GSTIN') AS invalid_gstin_count,
+  COUNTIF(is_credit_adjustment) AS credit_adjustment_count,
+  SUM(pr_adjustment_itc) AS pr_adjustment_itc,
+  SUM(b_adjustment_itc) AS b_adjustment_itc,
   SUM(itc_at_risk) AS total_itc_at_risk
 FROM `decisionforge-501312.gst_notices.reconciliation_matches`
 GROUP BY client_gstin;
 
-
--- 4. data_quality_flags -- rows where is_data_quality_flag = TRUE only
--- Entirely separate from the financial-risk pipeline.
--- Reads the dedicated `flag_type` and `is_data_quality_flag` columns from
--- reconciliation_matches rather than overloading mismatch_type.
---
--- Columns emitted:
---   flag_type        : 'INVALID_GSTIN' (or any future defect category)
---   client_gstin     : from PR side (NULL if this is a 2B-only row)
---   vendor_gstin     : raw, unvalidated value that failed the check
---   invoice_number   : from whichever side is present
---   validation_error : human-readable description of what is wrong
---   source           : 'purchase_register' or 'gstr2b'
---   invoice_date     : from PR side (for display)
 CREATE OR REPLACE VIEW `decisionforge-501312.gst_notices.data_quality_flags` AS
 SELECT
-  flag_type,           -- 'INVALID_GSTIN' — clearly-named, not overloading mismatch_type
-  invoice_id,
-  client_gstin,
-  vendor_gstin,
-  invoice_number,
-  -- Derive a human-readable error message in SQL.
-  -- Segments are checked against UPPER(vendor_gstin) to mirror validators.py
-  -- normalisation: a structurally-correct lowercase GSTIN is VALID and will
-  -- never appear in this view (it goes through reconciliation_risk_ranked).
-  CASE
-    WHEN vendor_gstin IS NULL OR vendor_gstin = ''
-      THEN 'Vendor GSTIN is NULL or empty'
-    WHEN LENGTH(UPPER(TRIM(vendor_gstin))) != 15
-      THEN CONCAT('GSTIN must be exactly 15 characters, got ',
-                  CAST(LENGTH(UPPER(TRIM(vendor_gstin))) AS STRING),
-                  ' chars, raw value: ', vendor_gstin)
-    WHEN NOT REGEXP_CONTAINS(SUBSTR(UPPER(TRIM(vendor_gstin)), 1, 2), r'^[0-9]{2}$')
-      THEN CONCAT('State code (positions 1-2) must be 2 digits, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 1, 2))
-    WHEN CAST(SUBSTR(UPPER(TRIM(vendor_gstin)), 1, 2) AS INT64) NOT BETWEEN 1 AND 37
-      THEN CONCAT('State code is out of valid range 01-37, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 1, 2))
-    WHEN NOT REGEXP_CONTAINS(SUBSTR(UPPER(TRIM(vendor_gstin)), 3, 5), r'^[A-Z]{5}$')
-      THEN CONCAT('PAN segment (positions 3-7) must be 5 uppercase letters, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 3, 5))
-    WHEN NOT REGEXP_CONTAINS(SUBSTR(UPPER(TRIM(vendor_gstin)), 8, 4), r'^[0-9]{4}$')
-      THEN CONCAT('PAN segment (positions 8-11) must be 4 digits, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 8, 4))
-    WHEN NOT REGEXP_CONTAINS(SUBSTR(UPPER(TRIM(vendor_gstin)), 12, 1), r'^[A-Z]$')
-      THEN CONCAT('PAN segment (position 12) must be 1 uppercase letter, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 12, 1))
-    WHEN NOT REGEXP_CONTAINS(SUBSTR(UPPER(TRIM(vendor_gstin)), 13, 1), r'^[1-9A-Z]$')
-      THEN CONCAT('Entity code (position 13) must be 1-9 or A-Z, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 13, 1))
-    WHEN SUBSTR(UPPER(TRIM(vendor_gstin)), 14, 1) != 'Z'
-      THEN CONCAT('Position 14 must be the letter Z, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 14, 1))
-    WHEN NOT REGEXP_CONTAINS(SUBSTR(UPPER(TRIM(vendor_gstin)), 15, 1), r'^[0-9A-Z]$')
-      THEN CONCAT('Checksum (position 15) must be alphanumeric, got: ',
-                  SUBSTR(UPPER(TRIM(vendor_gstin)), 15, 1))
-    ELSE CONCAT('Vendor GSTIN failed structural validation: ', vendor_gstin)
-  END                                          AS validation_error,
-  CASE
-    WHEN invoice_id IS NOT NULL THEN 'purchase_register'
-    ELSE 'gstr2b'
-  END                                          AS source,
-  pr_invoice_date                              AS invoice_date
+  reconciliation_id, flag_type, invoice_id, gstr2b_id, client_gstin, vendor_gstin, invoice_number,
+  CASE flag_type
+    WHEN 'INVALID_GSTIN' THEN 'Vendor GSTIN is missing or structurally invalid.'
+    WHEN 'UNKNOWN_RECIPIENT' THEN 'Recipient GSTIN is missing or structurally invalid.'
+    WHEN 'UNKNOWN_INVOICE' THEN 'Invoice number is missing.'
+    WHEN 'UNKNOWN_AMOUNT' THEN 'Taxable value or ITC is missing or invalid on a present source row.'
+    WHEN 'UNKNOWN_PERIOD' THEN 'The GSTR-2B filing period or Purchase Register invoice date is missing or invalid.'
+  END AS validation_error,
+  CASE WHEN invoice_id IS NOT NULL THEN 'purchase_register' ELSE 'gstr2b' END AS source,
+  COALESCE(pr_invoice_date, b_invoice_date) AS invoice_date
 FROM `decisionforge-501312.gst_notices.reconciliation_matches`
-WHERE is_data_quality_flag = TRUE;  -- uses the dedicated flag column, NOT mismatch_type
+WHERE is_data_quality_flag;
 
-
--- 5. Create vendor_compliance_summary view
--- Aggregates reconciliation_matches at the vendor_gstin level.
--- Reads from reconciliation_matches (NOT reconciliation_risk_ranked) so that
--- CLEAN_MATCH rows — ordered last in risk_ranked — are fully included.
--- NOTE: The deployed live view stores GSTIN-defect rows as mismatch_type='INVALID_GSTIN'
--- (the is_data_quality_flag column is not present in the deployed schema).
--- We exclude these rows by filtering mismatch_type != 'INVALID_GSTIN'.
--- match_rate = clean_matches / total_invoices * 100, SAFE_DIVIDE guards zero-invoice vendors.
 CREATE OR REPLACE VIEW `decisionforge-501312.gst_notices.vendor_compliance_summary` AS
 SELECT
-  vendor_gstin,
-  ANY_VALUE(vendor_name)                                          AS vendor_name,
-  COUNT(*)                                                        AS total_invoices,
-  COUNTIF(mismatch_type = 'CLEAN_MATCH')                         AS clean_matches,
-  COUNTIF(mismatch_type = 'MISSING_IN_2B')                       AS missing_in_2b,
-  COUNTIF(mismatch_type = 'AMOUNT_MISMATCH')                     AS amount_mismatches,
-  COUNTIF(mismatch_type = 'TIMING_DIFFERENCE')                   AS timing_differences,
-  COUNTIF(mismatch_type = 'DUPLICATE_CLAIM')                     AS duplicate_claims,
-  ROUND(SUM(itc_at_risk), 2)                                     AS total_itc_at_risk,
-  ROUND(SAFE_DIVIDE(
-    COUNTIF(mismatch_type = 'CLEAN_MATCH'),
-    COUNT(*)
-  ) * 100, 1)                                                     AS match_rate
-FROM `decisionforge-501312.gst_notices.reconciliation_matches`
-WHERE mismatch_type != 'INVALID_GSTIN'   -- exclude structural GSTIN defects
-  AND vendor_gstin IS NOT NULL
-GROUP BY vendor_gstin
-ORDER BY total_itc_at_risk DESC;
-
-
+  vendor_gstin, MAX(vendor_name) AS vendor_name, COUNT(*) AS total_invoices,
+  COUNTIF(mismatch_type = 'CLEAN_MATCH') AS clean_matches,
+  COUNTIF(mismatch_type = 'MISSING_IN_2B') AS missing_in_2b,
+  COUNTIF(mismatch_type = 'AMOUNT_MISMATCH') AS amount_mismatches,
+  COUNTIF(mismatch_type = 'TIMING_DIFFERENCE') AS timing_differences,
+  COUNTIF(mismatch_type = 'DUPLICATE_CLAIM') AS duplicate_claims,
+  ROUND(SUM(itc_at_risk), 2) AS total_itc_at_risk,
+  ROUND(100.0 * COUNTIF(mismatch_type = 'CLEAN_MATCH') / COUNT(*), 1) AS match_rate
+FROM `decisionforge-501312.gst_notices.reconciliation_risk_ranked`
+GROUP BY vendor_gstin;

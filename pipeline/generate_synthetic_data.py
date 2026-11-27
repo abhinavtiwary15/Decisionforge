@@ -202,7 +202,7 @@ def main():
 
             # Add to GSTR-2B
             gstr2b_records.append({
-                "gstr2b_id": str(uuid.uuid4()), "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
+                "gstr2b_id": str(uuid.uuid4()), "recipient_gstin": client["gstin"], "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
                 "invoice_date": invoice_date, "taxable_value": taxable_2b, "cgst": cgst_2b, "sgst": sgst_2b, "igst": igst_2b,
                 "itc_available": total_itc_2b, "filing_period": base_filing_period
             })
@@ -222,7 +222,7 @@ def main():
 
             # Add to GSTR-2B
             gstr2b_records.append({
-                "gstr2b_id": str(uuid.uuid4()), "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
+                "gstr2b_id": str(uuid.uuid4()), "recipient_gstin": client["gstin"], "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
                 "invoice_date": invoice_date, "taxable_value": taxable_value, "cgst": cgst, "sgst": sgst, "igst": igst,
                 "itc_available": total_itc, "filing_period": adjusted_period
             })
@@ -252,7 +252,7 @@ def main():
 
             # Add to GSTR-2B
             gstr2b_records.append({
-                "gstr2b_id": str(uuid.uuid4()), "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
+                "gstr2b_id": str(uuid.uuid4()), "recipient_gstin": client["gstin"], "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
                 "invoice_date": invoice_date, "taxable_value": taxable_2b, "cgst": cgst_2b, "sgst": sgst_2b, "igst": igst_2b,
                 "itc_available": total_itc_2b, "filing_period": base_filing_period
             })
@@ -262,7 +262,7 @@ def main():
             # Generates an extra unmatched GSTR-2B entry (not present in Purchase Register)
             # Create a separate GSTR-2B record
             gstr2b_records.append({
-                "gstr2b_id": str(uuid.uuid4()), "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
+                "gstr2b_id": str(uuid.uuid4()), "recipient_gstin": client["gstin"], "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
                 "invoice_date": invoice_date, "taxable_value": taxable_value, "cgst": cgst, "sgst": sgst, "igst": igst,
                 "itc_available": total_itc, "filing_period": base_filing_period
             })
@@ -286,7 +286,7 @@ def main():
 
             # The GSTR-2B correctly contains only one entry
             gstr2b_records.append({
-                "gstr2b_id": str(uuid.uuid4()), "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
+                "gstr2b_id": str(uuid.uuid4()), "recipient_gstin": client["gstin"], "vendor_gstin": vendor["gstin"], "invoice_number": invoice_num,
                 "invoice_date": invoice_date, "taxable_value": taxable_value, "cgst": cgst, "sgst": sgst, "igst": igst,
                 "itc_available": total_itc, "filing_period": base_filing_period
             })
@@ -298,14 +298,18 @@ def main():
     gstr2b_file_path = f"data/gstr2b_{count}.csv"
 
     # Write Purchase Register CSV
-    pr_fields = ["invoice_id", "vendor_gstin", "vendor_name", "invoice_date", "invoice_number", "taxable_value", "cgst", "sgst", "igst", "total_itc_claimed", "client_gstin"]
+    for records in (purchase_register, gstr2b_records):
+        for position, row in enumerate(records, 1):
+            row["source_row_number"] = position
+
+    pr_fields = ["invoice_id", "vendor_gstin", "vendor_name", "invoice_date", "invoice_number", "taxable_value", "cgst", "sgst", "igst", "total_itc_claimed", "client_gstin", "source_row_number"]
     with open(pr_file_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=pr_fields)
         writer.writeheader()
         writer.writerows(purchase_register)
 
     # Write GSTR-2B CSV
-    gstr2b_fields = ["gstr2b_id", "vendor_gstin", "invoice_number", "invoice_date", "taxable_value", "cgst", "sgst", "igst", "itc_available", "filing_period"]
+    gstr2b_fields = ["gstr2b_id", "vendor_gstin", "invoice_number", "invoice_date", "taxable_value", "cgst", "sgst", "igst", "itc_available", "filing_period", "recipient_gstin", "source_row_number"]
     with open(gstr2b_file_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=gstr2b_fields)
         writer.writeheader()

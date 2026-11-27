@@ -93,7 +93,8 @@ The production BigQuery dataset (`decisionforge-501312.gst_notices`) is fully po
   - `reconciliation_summary_by_client`: Aggregates audit metrics per client.
   - `vendor_compliance_summary`: Aggregates vendor compliance patterns and missing invoice counts.
 
-To reload or re-create all BigQuery analytical views:
+Review the recipient migration and canonical views in [docs/DECISIONS.md](docs/DECISIONS.md). To print the view migration for review without running BigQuery:
+
 ```bash
 python scripts/recreate_all_views.py
 ```
@@ -105,13 +106,11 @@ python scripts/recreate_all_views.py
 - **`api/`**: Serverless function handlers for Vercel deployment.
 - **`pipeline/`**: Python reconciliation engine, ingestion scripts, and edge-case integration tests.
   - `pipeline/risk_scorer.py`: Canonical financial classification logic.
-  - `pipeline/load_bq_data.py`: Loads CSV datasets directly into BigQuery.
+  - `pipeline/load_bq_data.py`: Validates CSVs and optionally loads synthetic data into empty staging tables.
   - `pipeline/test_edge_cases.py`: 20 unit assertions for classification edge cases.
   - `pipeline/test_pr_integration.py`: End-to-end 7-step API integration test.
 - **`scripts/`**: Project maintenance and administration scripts:
-  - `scripts/recreate_all_views.py`: Deploys all 5 BigQuery analytical views.
-  - `scripts/recreate_dq_view.py`: Deploys the data quality view with GSTIN validation regex.
-  - `scripts/inject_and_reload.py`: Injects test GSTIN anomalies and re-verifies BigQuery.
+  - `scripts/recreate_all_views.py`: Prints the five canonical BigQuery views for manual deployment.
   - `scripts/screenshot_pages.js`: Headless browser script for UI capture.
   - `scripts/trace_quotes.py`: SQL quotation and syntax verification utility.
 - **`docs/screens/`**: Design history and UI mockups preserved for reference and visual regression tracking.
@@ -120,6 +119,9 @@ python scripts/recreate_all_views.py
 ---
 
 ## Verification & Tests
+
+Run the combined Node and Python regression suite with `npm test`. Install the requirements above first. The offline view parity test needs Python's SQLite build to support FULL OUTER JOIN (SQLite 3.39 or later).
+
 
 ### 1. Classification Engine Edge Cases
 Validate classification boundary rules (tolerance boundaries, timing gaps, nulls, lowercase GSTINs):
