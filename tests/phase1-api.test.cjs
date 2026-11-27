@@ -7,8 +7,8 @@ const { BigQuery } = require('@google-cloud/bigquery');
 const routes = [
   '/clients', '/reconciliation', '/data-quality', '/analytics/risk-by-client',
   '/analytics/trend', '/vendor-summary',
-  '/reconciliation/detail?invoice_number=INV-2026-001&vendor_gstin=27AAAAA1234A1Z1',
-  '/communication/draft?invoice_number=INV-2026-001&vendor_gstin=27AAAAA1234A1Z1&draft_type=vendor',
+  '/reconciliation/detail?reconciliation_id=' + 'a'.repeat(64),
+  '/communication/draft?reconciliation_id=' + 'a'.repeat(64) + '&draft_type=vendor',
 ];
 
 async function withApp(entry, mode, run) {

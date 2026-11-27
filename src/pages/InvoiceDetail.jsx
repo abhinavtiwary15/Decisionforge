@@ -22,11 +22,10 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
     setDraftLoading(true);
     setDraftError(null);
 
-    const invNum = safeStr(detail?.invoice_number || selectedInvoice?.invoice_number);
-    const vendorGstinVal = safeStr(detail?.vendor_gstin || selectedInvoice?.vendor_gstin);
+    const reconciliationId = selectedInvoice?.reconciliation_id;
 
     try {
-      const { data, error: err } = await api.getCommunicationDraft(invNum, vendorGstinVal, type, language);
+      const { data, error: err } = await api.getCommunicationDraft(reconciliationId, type, language);
       if (err) {
         setDraftError(safeStr(err));
       } else if (data && data.draft) {
@@ -84,7 +83,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
 
   useEffect(() => {
     async function fetchDetail() {
-      if (!selectedInvoice?.invoice_number || !selectedInvoice?.vendor_gstin) {
+      if (!selectedInvoice?.reconciliation_id) {
         setDetail(null);
         setError('No invoice selected — return to the Ledger');
         setLoading(false);
@@ -92,10 +91,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
       }
       setLoading(true);
       setError(null);
-      const invNum     = selectedInvoice.invoice_number;
-      const vendorGstin= selectedInvoice.vendor_gstin;
 
-      const { data, error: err } = await api.getReconciliationDetail(invNum, vendorGstin);
+      const { data, error: err } = await api.getReconciliationDetail(selectedInvoice.reconciliation_id);
       if (err) {
         setError(err);
       } else {
@@ -142,6 +139,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
   const prTotalItc       = safeFloat(detail.pr_total_itc_claimed);
   const bItcAvailable    = safeFloat(detail.b_itc_available);
   const itcAtRisk        = safeFloat(detail.itc_at_risk);
+  const itcVariance = detail.itc_variance == null ? null : safeFloat(detail.itc_variance);
   const invoiceNumber    = safeStr(detail.invoice_number);
   const vendorName       = safeStr(detail.vendor_name) || 'UNKNOWN';
   const vendorGstin      = safeStr(detail.vendor_gstin);
@@ -182,6 +180,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
           </button>
         </div>
       </div>
+
+      {itcVariance !== null && <p className="text-sm">ITC variance (PR minus 2B) · ₹{itcVariance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</p>}
 
       <div className="relative bg-paper p-6 border border-ink border-opacity-15 min-h-[380px] overflow-hidden">
         {/* Vermillion rubber stamp */}

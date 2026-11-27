@@ -107,7 +107,7 @@ function buildPDF({ reportType, selectedClient, profile, riskByClient, trendData
       doc.setFontSize(7);
       doc.text('Inv Number', M, y);
       doc.text('Source', M + 32, y);
-      doc.text('Invalid Vendor GSTIN', M + 60, y);
+      doc.text('Vendor GSTIN', M + 60, y);
       doc.text('Validation Error / Defect Reason', M + 105, y);
       y += 5;
       divider();

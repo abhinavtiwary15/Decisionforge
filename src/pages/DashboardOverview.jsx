@@ -108,6 +108,9 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
   const mismatchCount = displayedClients.reduce((acc, client) =>
     acc + safeInt(client.missing_in_2b_count) + safeInt(client.amount_mismatch_count) + safeInt(client.duplicate_claim_count)
       + safeInt(client.timing_difference_count) + safeInt(client.missing_in_register_count), 0);
+  const adjustmentCount = displayedClients.reduce((sum, row) => sum + safeInt(row.credit_adjustment_count), 0);
+  const prAdjustment = displayedClients.reduce((sum, row) => sum + safeFloat(row.pr_adjustment_itc), 0);
+  const bAdjustment = displayedClients.reduce((sum, row) => sum + safeFloat(row.b_adjustment_itc), 0);
   const classifiedCount = cleanMatches + mismatchCount;
   const cleanMatchRate = classifiedCount ? `${(100 * cleanMatches / classifiedCount).toFixed(1)}%` : 'No data';
 
@@ -197,9 +200,20 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
         <div className="bg-paper p-4 border border-ink border-opacity-15 border-l-2 border-l-vermillion">
           <p className="label-caps text-vermillion!">Needs Attention</p>
           <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{flagsUnavailable ? 'Unavailable' : `${displayedFlags.length} flags`}</p>
-          <p className="text-[10px] text-ink-55 mt-1">Invalid GSTIN structural failures</p>
+          <p className="text-[10px] text-ink-55 mt-1">Flags in the selected scope</p>
         </div>
       </div>
+
+      {adjustmentCount > 0 && (
+        <section className="border border-ink/15 bg-paper p-4">
+          <h2 className="section-header">Credits and adjustments</h2>
+          <p className="text-sm">{adjustmentCount} entries excluded from risk totals.</p>
+          <p className="text-sm">
+            Purchase Register ITC · ₹{prAdjustment.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+            {' · '}GSTR-2B ITC · ₹{bAdjustment.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </p>
+        </section>
+      )}
 
       {/* Needs Attention Panel */}
       <div className="bg-paper border border-vermillion border-opacity-30">
@@ -214,7 +228,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
             <div>
               <h2 className="section-header">Data Quality Flags: Action Required</h2>
               <p className="text-[11px] text-ink-60 font-sans">
-                {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} invalid GSTIN flags in the selected scope.`}
+                {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} data quality flags in the selected scope.`}
               </p>
             </div>
           </div>
@@ -241,20 +255,22 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
                   <tr className="tbl-header font-semibold">
                     <th className="p-3">Invoice No.</th>
                     <th className="p-3">Client GSTIN</th>
-                    <th className="p-3">Invalid Vendor GSTIN</th>
+                    <th className="p-3">Vendor GSTIN</th>
                     <th className="p-3">Date</th>
                     <th className="p-3">Source</th>
+                    <th className="p-3">Flag</th>
                     <th className="p-3">Validation Defect</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-ink divide-opacity-10 font-mono text-[11px] tabular-nums">
                   {(Array.isArray(displayedFlags) ? displayedFlags : []).map((flag) => (
-                    <tr key={safeStr(flag.invoice_id)} className="row-hover" style={{ color: '#1B1811' }}>
+                    <tr key={flag.reconciliation_id || flag.invoice_id} className="row-hover" style={{ color: '#1B1811' }}>
                       <td className="p-3 font-semibold">{safeStr(flag.invoice_number)}</td>
                       <td className="p-3">{safeStr(flag.client_gstin) || 'N/A'}</td>
                       <td className="p-3 text-vermillion font-bold">{safeStr(flag.vendor_gstin)}</td>
                       <td className="p-3">{safeStr(flag.invoice_date)}</td>
                       <td className="p-3 uppercase font-sans text-[10px]">{safeStr(flag.source).replace('_', ' ')}</td>
+                      <td className="p-3">{safeStr(flag.flag_type)}</td>
                       <td className="p-3 text-vermillion font-sans font-medium">{safeStr(flag.validation_error)}</td>
                     </tr>
                   ))}
@@ -334,9 +350,9 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
               <div className="space-y-3">
                 {(Array.isArray(recentMismatches) ? recentMismatches : []).slice(0, 4).map((item) => (
                   <div
-                    key={safeStr(item.invoice_id)}
+                    key={item.reconciliation_id}
                     onClick={() => {
-                      setSelectedInvoice({ invoice_number: safeStr(item.invoice_number), vendor_gstin: safeStr(item.vendor_gstin) });
+                      setSelectedInvoice({ reconciliation_id: item.reconciliation_id });
                       setCurrentPage('invoice');
                     }}
                     className="border-b border-ink border-opacity-10 pb-2 cursor-pointer card-hover p-1 transition-colors"

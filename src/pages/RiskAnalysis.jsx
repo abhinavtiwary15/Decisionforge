@@ -153,13 +153,12 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
               <div className="space-y-2.5 my-2">
                 {(Array.isArray(sortedReconData) ? sortedReconData : []).slice(0, 7).map((item) => {
                   const invNum    = safeStr(item.invoice_number);
-                  const vendGstin = safeStr(item.vendor_gstin);
                   const vendName  = safeStr(item.vendor_name) || 'Unknown Vendor';
                   const risk      = safeStr(item.risk_label);
                   const atRisk    = safeFloat(item.itc_at_risk);
                   return (
-                    <div key={safeStr(item.invoice_id) || invNum}
-                      onClick={() => { setSelectedInvoice({ invoice_number: invNum, vendor_gstin: vendGstin }); setCurrentPage('invoice'); }}
+                    <div key={item.reconciliation_id}
+                      onClick={() => { setSelectedInvoice({ reconciliation_id: item.reconciliation_id }); setCurrentPage('invoice'); }}
                       className="flex justify-between items-center pb-2 border-b border-ink border-opacity-10 card-hover p-1 transition-colors cursor-pointer">
                       <div className="overflow-hidden">
                         <p className="font-mono text-xs font-semibold text-ink">{invNum}</p>

@@ -184,9 +184,8 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
                 const prTax        = safeFloat(item.pr_total_itc_claimed);
                 const bTax         = safeFloat(item.b_itc_available);
                 const itcRisk      = safeFloat(item.itc_at_risk);
-                const invoiceId    = safeStr(item.invoice_id) || invoiceNum;
                 return (
-                  <tr key={invoiceId} className="row-hover" style={{ color: '#1B1811' }}>
+                  <tr key={item.reconciliation_id} className="row-hover" style={{ color: '#1B1811' }}>
                     <td className="p-3 font-semibold text-ink">{invoiceNum}</td>
                     <td className="p-3 truncate max-w-[130px] font-sans font-medium text-ink">{vendorName}</td>
                     <td className="p-3">{vendorGstin}</td>
@@ -211,7 +210,7 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
                     <td className="p-3 text-right font-sans">
                       <button
                         onClick={() => {
-                          setSelectedInvoice({ invoice_number: invoiceNum, vendor_gstin: vendorGstin });
+                          setSelectedInvoice({ reconciliation_id: item.reconciliation_id });
                           setCurrentPage('invoice');
                         }}
                         className="border border-ink border-opacity-40 text-ink btn-outline-hover px-2 py-0.5 text-[10px] font-semibold"

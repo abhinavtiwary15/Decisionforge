@@ -299,7 +299,9 @@ async function generateCommunicationDraft(record, draftType = 'vendor', lang = '
   const mid = record.match_id || record.invoice_id || record.gstr2b_id || `${record.invoice_number}_${record.vendor_gstin}`;
   const cacheKey = `${mid}:${draftType}:${lang}`;
 
-  if (commCache.has(cacheKey)) {
+  // Reconciliation ID requests already use the bounded response cache in the app.
+  const useLegacyCache = !record.reconciliation_id;
+  if (useLegacyCache && commCache.has(cacheKey)) {
     return commCache.get(cacheKey);
   }
 
@@ -356,7 +358,7 @@ Summary:`;
     const cleaned = rawText.replace(/```/g, '').replace(/\*\*/g, '').trim();
 
     if (validateNumericGrounding(cleaned, normRecord)) {
-      commCache.set(cacheKey, cleaned);
+      if (useLegacyCache) commCache.set(cacheKey, cleaned);
       return cleaned;
     } else {
       console.warn(`[aiService] Grounding failed for comm draft key=${cacheKey}. Using fallback.`);
@@ -366,7 +368,7 @@ Summary:`;
   }
 
   const fallback = getFallbackCommunication(normRecord, draftType, lang);
-  commCache.set(cacheKey, fallback);
+  if (useLegacyCache) commCache.set(cacheKey, fallback);
   return fallback;
 }
 

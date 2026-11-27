@@ -95,15 +95,15 @@ export const api = {
     return apiFetch(`/api/reconciliation?${q.toString()}`);
   },
 
-  getReconciliationDetail: (invoice_number, vendor_gstin) =>
-    apiFetch(`/api/reconciliation/detail?invoice_number=${encodeURIComponent(invoice_number)}&vendor_gstin=${encodeURIComponent(vendor_gstin)}`),
+  getReconciliationDetail: (reconciliationId) =>
+    apiFetch(`/api/reconciliation/detail?reconciliation_id=${encodeURIComponent(reconciliationId)}`),
 
   getDataQuality: () => apiFetch('/api/data-quality'),
 
   getBenchmark: () => apiFetch('/api/benchmark'),
 
-  getCommunicationDraft: (invoice_number, vendor_gstin, draft_type, lang = 'en') =>
-    apiFetch(`/api/communication/draft?invoice_number=${encodeURIComponent(invoice_number)}&vendor_gstin=${encodeURIComponent(vendor_gstin)}&draft_type=${encodeURIComponent(draft_type)}&lang=${encodeURIComponent(lang)}`),
+  getCommunicationDraft: (reconciliationId, draft_type, lang = 'en') =>
+    apiFetch(`/api/communication/draft?reconciliation_id=${encodeURIComponent(reconciliationId)}&draft_type=${encodeURIComponent(draft_type)}&lang=${encodeURIComponent(lang)}`),
 
   uploadPRFile: (formData, clientGstin) => 
     apiPost(`/api/purchase-register/upload?client_gstin=${encodeURIComponent(clientGstin)}`, formData, true),

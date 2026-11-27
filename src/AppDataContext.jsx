@@ -12,7 +12,6 @@ export function AppDataProvider({ children }) {
   const [defaultRecon, setDefaultRecon] = useState(null); // limit=25
   const [criticalRecon, setCriticalRecon] = useState(null); // CRITICAL risk, limit=5
   const [riskRecon, setRiskRecon] = useState(null); // limit=100
-  const [vendorRecon, setVendorRecon] = useState(null); // limit=1000
   const [mismatchRecon, setMismatchRecon] = useState(null); // limit=20
   const [prefetchDone, setPrefetchDone] = useState(false);
 
@@ -37,7 +36,6 @@ export function AppDataProvider({ children }) {
         defaultReconRes,
         criticalReconRes,
         riskReconRes,
-        vendorReconRes,
         mismatchReconRes
       ] = await Promise.allSettled([
         api.getClients(),
@@ -46,7 +44,6 @@ export function AppDataProvider({ children }) {
         api.getReconciliation({ limit: 25, offset: 0 }),
         api.getReconciliation({ risk_label: 'CRITICAL', limit: 5, offset: 0 }),
         api.getReconciliation({ limit: 100, offset: 0 }),
-        api.getReconciliation({ limit: 1000, offset: 0 }),
         api.getReconciliation({ limit: 20, offset: 0, exclude_clean: true })
       ]);
 
@@ -60,7 +57,6 @@ export function AppDataProvider({ children }) {
       if (defaultReconRes.status === 'fulfilled' && !defaultReconRes.value.error) setDefaultRecon(defaultReconRes.value.data);
       if (criticalReconRes.status === 'fulfilled' && !criticalReconRes.value.error) setCriticalRecon(criticalReconRes.value.data);
       if (riskReconRes.status === 'fulfilled' && !riskReconRes.value.error) setRiskRecon(riskReconRes.value.data);
-      if (vendorReconRes.status === 'fulfilled' && !vendorReconRes.value.error) setVendorRecon(vendorReconRes.value.data);
       if (mismatchReconRes.status === 'fulfilled' && !mismatchReconRes.value.error) setMismatchRecon(mismatchReconRes.value.data);
 
       setPrefetchDone(true);
@@ -99,7 +95,6 @@ export function AppDataProvider({ children }) {
       defaultRecon,
       criticalRecon,
       riskRecon,
-      vendorRecon,
       mismatchRecon,
       prefetchDone,
       profile,
