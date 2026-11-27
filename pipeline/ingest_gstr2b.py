@@ -63,6 +63,7 @@ import logging
 import re
 from datetime import datetime
 from math import isfinite
+from decimal import Decimal
 from typing import Optional
 
 # ── Validator import — supports both script and module usage ─────────────────
@@ -157,20 +158,28 @@ def _recipient(values):
     return next(iter(recipients), None)
 
 
-def _itc_from_flag(flag_val, cgst: float, sgst: float, igst: float) -> float:
-    """
-    Derive itc_available from the ITC-availability flag.
+def _eligible(flag):
+    if flag is None or not str(flag).strip():
+        return None
+    label = str(flag).strip().lower()
+    if label in ("ip", "inputs", "itc", "y", "yes", "1", "1.0", "true"):
+        return True
+    if label in ("inelg", "ineligible", "n", "no", "0", "0.0", "false"):
+        return False
+    return None
 
-    Flag values seen in GST portal exports:
-      JSON : 'Y' | 'N' (sometimes 'Yes' | 'No')
-      Excel: 'Yes' | 'No' | 1 | 0 | True | False
-    """
-    if flag_val is None:
-        return round(cgst + sgst + igst, 2)
-    flag_str = str(flag_val).strip().upper()
-    if flag_str in ("Y", "YES", "1", "TRUE"):
-        return round(cgst + sgst + igst, 2)
-    return 0.0
+
+def _credit(eligibility, taxes):
+    if eligibility is False:
+        return 0.0
+    known = [tax for tax in taxes if tax is not None]
+    return round(sum(known), 2) if eligibility is True and known else None
+
+
+def _explicit_itc(value, invoice):
+    if isinstance(value, bool):
+        return None
+    return _safe_float(value, "itc_available", invoice, None)
 
 
 def _flag_gstin(row: Gstr2bRow, quality_flags: list[dict]) -> bool:
@@ -183,6 +192,7 @@ def _flag_gstin(row: Gstr2bRow, quality_flags: list[dict]) -> bool:
     valid, err = validate_gstin(gstin or "")
     if not valid:
         quality_flags.append({
+            **row,
             "recipient_gstin": row.get("recipient_gstin"),
             "vendor_gstin":    gstin,
             "vendor_name":     row.get("vendor_name"),
@@ -202,7 +212,7 @@ def _check_required_fields(row: Gstr2bRow, missing_count: list[int]) -> Gstr2bRo
     """
     required = ("vendor_gstin", "invoice_number", "invoice_date",
                  "taxable_value", "filing_period")
-    missing = [f for f in required if row.get(f) in (None, "", 0.0)]
+    missing = [f for f in required if row.get(f) in (None, "")]
     if missing:
         logger.warning(
             "Invoice '%s' is missing required fields: %s",
@@ -243,8 +253,7 @@ def _resolve_b2b_table(data: dict) -> tuple[list, str]:
         except (KeyError, TypeError):
             continue
 
-        # node must be a non-empty list to count as a match
-        if isinstance(node, list) and len(node) > 0:
+        if isinstance(node, list):
             path_str = ".".join(path)
             logger.info("B2B table found at path: %s", path_str)
             return node, path_str
@@ -256,103 +265,125 @@ def _resolve_b2b_table(data: dict) -> tuple[list, str]:
     )
 
 
-def _parse_json_b2b(b2b_list: list, filing_period: str | None, recipient_gstin=None) -> list[Gstr2bRow]:
-    """
-    Parse the raw B2B list from JSON into normalised rows.
+SUPPORTED_SECTION = "B2B"
+UNSUPPORTED_SECTIONS = ("B2BA", "CDNR", "CDNRA", "ISD", "ISDA", "IMPG", "IMPGSEZ", "IMPGSEZA", "ECO", "ECOA")
+TOTAL_FIELDS = {
+    "taxable_value": ("taxable_value", "txval", "ttl_txval"),
+    "cgst": ("cgst", "camt", "ttl_cgst"),
+    "sgst": ("sgst", "samt", "ttl_sgst"),
+    "igst": ("igst", "iamt", "ttl_igst"),
+    "itc_available": ("itc_available", "itc_amount", "itc_amt", "total_itc"),
+    "row_count": ("row_count", "invoice_count", "record_count"),
+}
 
-    GST portal JSON B2B structure (simplified):
-    [
-      {
-        "ctin": "27AABCU9603R1ZV",     <- supplier GSTIN
-        "trdnm": "Supplier Trade Name", <- optional
-        "inv": [
-          {
-            "inum":  "INV-001",
-            "idt":   "01/04/2026",
-            "val":   118000.00,
-            "itms": [
-              {
-                "num": 1,
-                "itm_det": {
-                  "txval": 100000.00,
-                  "camt": 9000.00,
-                  "samt": 9000.00,
-                  "iamt": 0.00,
-                  "elg": "ip"         <- 'ip' = input (eligible), 'inelg' = ineligible
-                }
-              }
-            ]
-          }
-        ]
-      }
-    ]
-    """
+
+def _taxes(node, invoice):
+    return [_safe_float(_first(node, short, field), field, invoice, None)
+            for field, short in (("cgst", "camt"), ("sgst", "samt"), ("igst", "iamt"))]
+
+
+def _parse_json_b2b(b2b_list, filing_period, recipient_gstin):
     rows = []
+    row_cap = 10000
     for supplier in b2b_list:
-        gstin    = _normalise_id(supplier.get("ctin"))
-        trd_name = supplier.get("trdnm") or supplier.get("tradeName") or None
-
-        invoices = supplier.get("inv") or supplier.get("invoices") or []
-        for inv in invoices:
-            inv_num  = _normalise_id(inv.get("inum") or inv.get("invoice_number"))
-            inv_date = _normalise_date(inv.get("idt") or inv.get("invoice_date"))
-            fp       = _normalise_period(
-                inv.get("fp") or inv.get("filing_period") or filing_period
-            )
-
-            # Aggregate tax amounts across all line items
-            taxable = cgst = sgst = igst = 0.0
-            itc_flag = "Y"   # default: assume eligible unless overridden
-
-            taxable_known = True
-            items = inv.get("itms") or []
-            for item in items:
-                det = item.get("itm_det") or item
-                line_taxable = _safe_float(_first(det, "txval", "taxable_value"), "txval", inv_num, None)
-                taxable_known &= line_taxable is not None
-                taxable += line_taxable or 0
-                cgst    += _safe_float(det.get("camt") or det.get("cgst"), "camt", inv_num)
-                sgst    += _safe_float(det.get("samt") or det.get("sgst"), "samt", inv_num)
-                igst    += _safe_float(det.get("iamt") or det.get("igst"), "iamt", inv_num)
-                # elg: 'ip' or 'inputs' = input-eligible; anything else = ineligible
-                elg = str(det.get("elg") or "ip").strip().lower()
-                if elg not in ("ip", "inputs", "y", "yes", "1", "true"):
-                    itc_flag = "N"
-
-            # Fallback: if no itms, try flat invoice-level amounts
-            if not items:
-                taxable = _safe_float(_first(inv, "txval", "taxable_value"), "txval", inv_num, None)
-                cgst    = _safe_float(inv.get("camt") or inv.get("cgst"), "camt", inv_num)
-                sgst    = _safe_float(inv.get("samt") or inv.get("sgst"), "samt", inv_num)
-                igst    = _safe_float(inv.get("iamt") or inv.get("igst"), "iamt", inv_num)
-                itc_flag = inv.get("itc_avl")
-            if "itc_available" in inv:
-                itc_amount = _safe_float(inv["itc_available"], "itc_available", inv_num, None)
-            elif items or itc_flag is not None:
-                itc_amount = _itc_from_flag(itc_flag, cgst, sgst, igst)
+        vendor = _normalise_id(supplier.get("ctin") or supplier.get("vendor_gstin"))
+        name = supplier.get("trdnm") or supplier.get("tradeName")
+        for invoice in supplier.get("inv") or supplier.get("invoices") or []:
+            if len(rows) >= row_cap:
+                raise ValueError("GSTR-2B exceeds 10,000 B2B invoices.")
+            number = _normalise_id(invoice.get("inum") or invoice.get("invoice_number"))
+            inherited = _eligible(_first(invoice, "itc_avl", "elg", "eligibility"))
+            lines = invoice.get("itms") or []
+            details = [line.get("itm_det") or line for line in lines] if lines else [invoice]
+            taxable = [_safe_float(_first(line, "txval", "taxable_value"), "taxable_value", number, None)
+                       for line in details]
+            taxes = [_taxes(line, number) for line in details]
+            explicit_key = next((key for key in ("itc_available", "itc_amount", "itc_amt") if key in invoice), None)
+            if explicit_key:
+                itc = _explicit_itc(invoice[explicit_key], number)
             else:
-                itc_amount = None
-
+                line_itc = []
+                for line, components in zip(details, taxes):
+                    eligibility = _eligible(_first(line, "elg", "eligibility", "itc_avl"))
+                    line_itc.append(_credit(inherited if eligibility is None else eligibility, components))
+                itc = round(sum(line_itc), 2) if None not in line_itc else None
+            cgst, sgst, igst = [round(sum(value or 0 for value in component), 2) for component in zip(*taxes)]
             rows.append({
                 "source_row_number": len(rows) + 1,
                 "recipient_gstin": recipient_gstin,
-                "vendor_gstin":   gstin,
-                "vendor_name":    trd_name,
-                "invoice_number": inv_num,
-                "invoice_date":   inv_date,
-                "taxable_value":  round(taxable, 2) if taxable_known and taxable is not None else None,
-                "cgst":           round(cgst, 2),
-                "sgst":           round(sgst, 2),
-                "igst":           round(igst, 2),
-                "itc_available":  itc_amount,
-                "filing_period":  fp,
+                "vendor_gstin": vendor,
+                "vendor_name": name,
+                "invoice_number": number,
+                "invoice_date": _normalise_date(invoice.get("idt") or invoice.get("invoice_date")),
+                "taxable_value": round(sum(taxable), 2) if None not in taxable else None,
+                "cgst": cgst, "sgst": sgst, "igst": igst,
+                "itc_available": itc,
+                "filing_period": _normalise_period(invoice.get("fp") or invoice.get("filing_period") or filing_period),
             })
     return rows
+
+
+def _case_value(node, key):
+    return next((value for field, value in node.items() if field.upper() == key.upper()), None)
+
+
+def _document_count(data):
+    if isinstance(data, list):
+        return sum(_document_count(item) for item in data)
+    if isinstance(data, dict):
+        children = [_case_value(data, field) for field in ("inv", "invoices", "nt", "notes", "cdn", "records", "boe")]
+        lists = [child for child in children if isinstance(child, list)]
+        if lists:
+            return sum(_document_count(child) for child in lists)
+    return 1
+
+
+def _declared_b2b(metadata):
+    for node in reversed(metadata):
+        declared = _case_value(node, "b2b_totals")
+        if not isinstance(declared, dict):
+            totals = next((value for key in ("totals", "section_totals", "total", "summary")
+                           if isinstance(value := _case_value(node, key), dict)), {})
+            declared = _case_value(totals, "B2B") if isinstance(totals, dict) else None
+        if isinstance(declared, dict):
+            normalized = {key.lower(): value for key, value in declared.items()}
+            return {field: _first(normalized, *aliases) for field, aliases in TOTAL_FIELDS.items()
+                    if any(alias in normalized for alias in aliases)}
+    return {}
+
+
+def _summarize(summary, rows, unsupported, declared, recipient):
+    computed = {"row_count": len(rows)}
+    for field in TOTAL_FIELDS:
+        if field == "row_count":
+            continue
+        values = [row.get(field) for row in rows]
+        computed[field] = float(sum(Decimal(str(value)) for value in values)) if None not in values else None
+    checks = {}
+    for field, value in declared.items():
+        expected = _safe_float(value, field, "section total", None)
+        actual = computed.get(field)
+        delta = float(Decimal(str(actual)) - Decimal(str(expected))) if actual is not None and expected is not None else None
+        checks[field] = {"declared": expected, "parsed": actual, "difference": delta,
+                         "matches": delta is not None and abs(delta) <= (0 if field == "row_count" else 0.01)}
+    warnings = [f"Unsupported section {section}: {count} rows skipped" for section, count in sorted(unsupported.items())]
+    if any(not check["matches"] for check in checks.values()):
+        warnings.append("Declared B2B totals do not reconcile with parsed rows.")
+    section = {"totals": computed, "checks": checks,
+               "status": "mismatch" if any(not check["matches"] for check in checks.values()) else "matched" if checks else "not_provided"}
+    result = {"recipient_gstin": recipient, "sections": {"B2B": section},
+              "unsupported_sections": unsupported, "warnings": warnings}
+    if summary is not None:
+        summary.update(result)
+    for warning in warnings:
+        print(warning)
+
 
 
 def ingest_json(
     source: str | dict | io.IOBase,
     filing_period: str | None = None,
+    *, summary: dict | None = None,
 ) -> tuple[list[Gstr2bRow], list[dict]]:
     """
     Ingest a GSTR-2B JSON export.
@@ -372,23 +403,40 @@ def ingest_json(
     if isinstance(source, dict):
         data = source
     elif isinstance(source, str):
-        with open(source, "r", encoding="utf-8") as fh:
+        with open(source, "r", encoding="utf-8-sig") as fh:
             data = json.load(fh)
     else:
         data = json.load(source)
 
-    b2b_list, matched_path = _resolve_b2b_table(data)
+    if not isinstance(data, dict):
+        raise ValueError("GSTR-2B JSON must contain an object.")
     metadata = [data]
-    for key in matched_path.split(".")[:-1]:
-        metadata.append(metadata[-1][key])
-    recipient = _recipient(
-        node.get(field)
-        for node in metadata
-        for field in ("gstin", "recipient_gstin", "recipientGstin", "rgstin")
-    )
-    header_period = next((node.get("fp") or node.get("filing_period") for node in reversed(metadata)
-                          if node.get("fp") or node.get("filing_period")), filing_period)
+    for keys in (("data",), ("docdata",), ("data", "docdata")):
+        node = data
+        for key in keys:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            metadata.append(node)
+    unsupported = {}
+    for name in UNSUPPORTED_SECTIONS:
+        section = next((section for node in reversed(metadata)
+                        if isinstance(section := _case_value(node, name), list)), [])
+        if section:
+            unsupported[name] = _document_count(section)
+    try:
+        b2b_list, matched_path = _resolve_b2b_table(data)
+    except ValueError:
+        if not unsupported:
+            raise
+        b2b_list, matched_path = [], None
+
+    recipient = _recipient(node.get(field) for node in metadata
+                           for field in ("gstin", "recipient_gstin", "recipientGstin", "rgstin"))
+    header_period = next((node.get("fp") or node.get("filing_period") or node.get("rtnprd")
+                          for node in reversed(metadata) if node.get("fp") or node.get("filing_period") or node.get("rtnprd")),
+                         filing_period)
     raw_rows = _parse_json_b2b(b2b_list, header_period, recipient)
+    _summarize(summary, raw_rows, unsupported, _declared_b2b(metadata), recipient)
     return _apply_quality_checks(raw_rows, fmt="JSON", matched_path=matched_path)
 
 
@@ -422,10 +470,8 @@ _COL_ALIASES: dict[str, list[str]] = {
     "cgst":           ["cgst", "central tax", "camt"],
     "sgst":           ["sgst", "state/ut tax", "state tax", "samt"],
     "igst":           ["igst", "integrated tax", "iamt"],
-    "itc_available":  [
-        "itc availability", "itc available", "eligibility for itc",
-        "itc avl", "elg",
-    ],
+    "itc_available": ["itc available", "itc amount", "eligible itc"],
+    "eligibility": ["itc availability", "eligibility for itc", "itc avl", "elg"],
     "filing_period":  [
         "return period", "filing period", "gstr-2b period", "fp",
     ],
@@ -449,115 +495,111 @@ def _map_excel_headers(raw_headers: list[str]) -> dict[str, str]:
     return mapping
 
 
-def ingest_excel(
-    source: str | io.IOBase,
-    filing_period: str | None = None,
-) -> tuple[list[Gstr2bRow], list[dict]]:
-    """
-    Ingest a GSTR-2B Excel export.
+def _worksheet_section(name):
+    compact = re.sub(r"[^A-Z0-9]", "", name.upper())
+    return next((section for section in sorted((*UNSUPPORTED_SECTIONS, SUPPORTED_SECTION), key=len, reverse=True)
+                 if compact.startswith(section)), None)
 
-    Parameters
-    ----------
-    source : filepath str or file-like object (must be .xlsx)
-    filing_period : fallback YYYY-MM if the sheet doesn't have a period column
 
-    Returns
-    -------
-    (records, data_quality_flags)
-        records             – normalised gstr2b_raw rows (valid GSTINs only)
-        data_quality_flags  – rows with INVALID_GSTIN
-    """
-    try:
-        import openpyxl
-    except ImportError as exc:
-        raise ImportError(
-            "openpyxl is required to read Excel files. "
-            "Install it with: pip install openpyxl"
-        ) from exc
+def _visible_row(row):
+    return any(value is not None and str(value).strip() for value in row)
 
-    wb = openpyxl.load_workbook(source, read_only=True, data_only=True)
 
-    # Prefer the 'B2B' sheet; fall back to the first sheet
-    sheet_name = None
-    for name in wb.sheetnames:
-        if "b2b" in name.lower():
-            sheet_name = name
-            break
-    if sheet_name is None:
-        sheet_name = wb.sheetnames[0]
-        logger.info("No 'B2B' sheet found; using first sheet: '%s'", sheet_name)
-    else:
-        logger.info("Using sheet: '%s'", sheet_name)
-
-    ws = wb[sheet_name]
-    rows_iter = ws.iter_rows(values_only=True)
-
-    # Portal sheets can put recipient metadata above the invoice table.
+def _worksheet_records(iterator, filing_period):
     header_recipients = []
     header_labels = {"gstin", "recipient_gstin", *_COL_ALIASES["recipient_gstin"]}
-    for cells in rows_iter:
-        raw_headers = [str(cell).strip() if cell is not None else "" for cell in cells]
-        col_map = _map_excel_headers(raw_headers)
-        if "vendor_gstin" in col_map and "invoice_number" in col_map:
+    for cells in iterator:
+        headers = [str(cell).strip() if cell is not None else "" for cell in cells]
+        mapping = _map_excel_headers(headers)
+        if "vendor_gstin" in mapping and "invoice_number" in mapping:
             break
-        for index, value in enumerate(raw_headers):
+        for index, value in enumerate(headers):
             label, _, inline = value.partition(":")
             if label.strip().lower() in header_labels:
-                header_recipients.append(inline or next((cell for cell in raw_headers[index + 1:] if cell), None))
+                header_recipients.append(inline or next((cell for cell in headers[index + 1:] if cell), None))
+            if label.strip().lower() in {"return period", "filing period", "gstr-2b period"}:
+                filing_period = inline or next((cell for cell in headers[index + 1:] if cell), filing_period)
     else:
-        wb.close()
         raise ValueError("Excel file has no GSTR-2B invoice header.")
 
-    logger.info("Excel column mapping: %s", col_map)
-
-    def _get(row_dict: dict, canonical: str, default=None):
-        raw_hdr = col_map.get(canonical)
-        return row_dict.get(raw_hdr, default) if raw_hdr else default
-
-    recipient_gstin = _recipient(header_recipients)
-    raw_rows: list[Gstr2bRow] = []
-    for row_values in rows_iter:
-        row_dict = dict(zip(raw_headers, row_values))
-
-        # Skip completely empty rows (all None)
-        if all(v is None or (isinstance(v, str) and v.strip() == "") for v in row_values):
+    header_recipient = _recipient(header_recipients)
+    recipients = [header_recipient]
+    rows = []
+    declared = {}
+    for values in iterator:
+        if not _visible_row(values):
             continue
+        cells = dict(zip(headers, values))
+        def get(field):
+            return cells.get(mapping.get(field))
 
-        inv_num = _normalise_id(_get(row_dict, "invoice_number"))
-        gstin   = _normalise_id(_get(row_dict, "vendor_gstin"))
-        cgst    = _safe_float(_get(row_dict, "cgst"), "cgst", inv_num)
-        sgst    = _safe_float(_get(row_dict, "sgst"), "sgst", inv_num)
-        igst    = _safe_float(_get(row_dict, "igst"), "igst", inv_num)
-
-        # ITC availability: the Excel column may contain the actual ITC amount
-        # (numeric) or an eligibility string ('Yes'/'No'/'Y'/'N').
-        itc_raw = _get(row_dict, "itc_available")
-        if isinstance(itc_raw, (int, float)) and not isinstance(itc_raw, bool):
-            itc_val = round(float(itc_raw), 2)
-        elif itc_raw is None or not str(itc_raw).strip():
-            itc_val = None
+        invoice = _normalise_id(get("invoice_number"))
+        vendor = _normalise_id(get("vendor_gstin"))
+        number = invoice or "worksheet row"
+        if not invoice and any(str(cell).strip().lower() in {"total", "grand total"} for cell in values):
+            declared = {field: get(field) for field in TOTAL_FIELDS if get(field) not in (None, "")}
+            continue
+        recipient = _recipient((header_recipient, get("recipient_gstin")))
+        recipients.append(recipient)
+        taxes = [_safe_float(get(field), field, number, None) for field in ("cgst", "sgst", "igst")]
+        eligibility = _eligible(get("eligibility"))
+        explicit = get("itc_available")
+        if isinstance(explicit, bool) or isinstance(explicit, str) and not re.search(r"\d", explicit):
+            eligibility = _eligible(explicit) if explicit not in (None, "") else eligibility
+            itc = _credit(eligibility, taxes)
+        elif explicit is not None:
+            itc = _explicit_itc(explicit, number)
         else:
-            itc_val = _itc_from_flag(itc_raw, cgst, sgst, igst)
-
-        fp_raw = _get(row_dict, "filing_period") or filing_period
-
-        raw_rows.append({
-            "source_row_number": len(raw_rows) + 1,
-            "recipient_gstin": _recipient((recipient_gstin, _get(row_dict, "recipient_gstin"))),
-            "vendor_gstin":   gstin,
-            "vendor_name":    _get(row_dict, "vendor_name") or None,
-            "invoice_number": inv_num,
-            "invoice_date":   _normalise_date(str(_get(row_dict, "invoice_date") or "")[:10]),
-            "taxable_value":  _safe_float(_get(row_dict, "taxable_value"), "taxable_value", inv_num, None),
-            "cgst":           cgst,
-            "sgst":           sgst,
-            "igst":           igst,
-            "itc_available":  itc_val,
-            "filing_period":  _normalise_period(fp_raw),
+            itc = _credit(eligibility, taxes)
+        rows.append({
+            "source_row_number": len(rows) + 1,
+            "recipient_gstin": recipient,
+            "vendor_gstin": vendor,
+            "vendor_name": get("vendor_name") or None,
+            "invoice_number": invoice,
+            "invoice_date": _normalise_date(str(get("invoice_date") or "")[:10]),
+            "taxable_value": _safe_float(get("taxable_value"), "taxable_value", number, None),
+            "cgst": taxes[0] or 0.0, "sgst": taxes[1] or 0.0, "igst": taxes[2] or 0.0,
+            "itc_available": itc,
+            "filing_period": _normalise_period(get("filing_period") or filing_period),
         })
+    recipient = _recipient(recipients)
+    return rows, declared, recipient
 
-    wb.close()
-    return _apply_quality_checks(raw_rows, fmt="Excel")
+
+def _unsupported_worksheet_count(iterator):
+    rows = [row for row in iterator if _visible_row(row)]
+    # Skip metadata before a recognizable invoice/note header. If there is
+    # no recognizable header, report the count of nonblank rows after row 1.
+    for index, row in enumerate(rows):
+        if any(re.search(r"(invoice|note|document|bill) (number|no)", str(cell), re.I) for cell in row):
+            rows = rows[index:]
+            break
+    return sum(not any(str(cell).strip().lower() in {"total", "grand total"} for cell in row)
+               for row in rows[1:])
+
+
+def ingest_excel(source, filing_period=None, *, summary=None):
+    from pipeline.workbook_input import open_workbook
+
+    with open_workbook(source, legacy=isinstance(source, str) and source.lower().endswith(".xls")) as (names, worksheets):
+        by_section = {name: _worksheet_section(name) for name in names}
+        unsupported = {}
+        for name, section in by_section.items():
+            if section in UNSUPPORTED_SECTIONS:
+                count = _unsupported_worksheet_count(worksheets(name))
+                if count:
+                    unsupported[section] = unsupported.get(section, 0) + count
+        b2b_sheets = [name for name, section in by_section.items() if section == SUPPORTED_SECTION]
+        if len(b2b_sheets) > 1:
+            raise ValueError("Multiple B2B worksheets. Upload one B2B sheet per statement.")
+        if b2b_sheets or not unsupported:
+            name = b2b_sheets[0] if b2b_sheets else names[0]
+            rows, declared, recipient = _worksheet_records(worksheets(name), filing_period)
+        else:
+            rows, declared, recipient = [], {}, None
+    _summarize(summary, rows, unsupported, declared, recipient)
+    return _apply_quality_checks(rows, fmt="Excel")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -630,7 +672,7 @@ def ingest(
     else:
         raise ValueError(
             f"Unsupported file extension '{ext}'. "
-            "Only .json and .xlsx files are supported."
+            "Only .json, .xlsx and .xls files are supported."
         )
 
 

@@ -12,3 +12,7 @@ pytest>=8.0.0
 # cuDF is required ONLY for running pipeline/benchmark_cpu_vs_gpu.py.
 # Install via: pip install cudf-cu12 --extra-index-url https://pypi.nvidia.com
 # cudf
+
+# Bounded spreadsheet parsing
+xlrd>=2.0.2,<3
+defusedxml>=0.7.1,<1

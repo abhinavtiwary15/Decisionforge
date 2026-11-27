@@ -16,7 +16,8 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import date, datetime
+from math import isfinite
 from typing import Any, Optional
 
 # ── UTF-8 console output (must be before any print) ─────────────────────────
@@ -40,92 +41,35 @@ except ImportError:
 # File Reading Helpers
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def read_workbook_table(filepath: str):
+    from pipeline.workbook_input import cell_value, open_workbook
+
+    with open_workbook(filepath, legacy=str(filepath).lower().endswith(".xls")) as (names, rows):
+        iterator = iter(rows(names[0]))
+        headers = [str(cell).strip() if cell is not None else "" for cell in next(iterator, ())]
+        records = [[cell_value(cell) for cell in row] for row in iterator]
+    # Preserve every position, including unnamed columns and ragged trailing cells.
+    headers.extend([""] * max(0, max(map(len, records), default=0) - len(headers)))
+    return {"headers": headers, "rows": records}
+
+
 def detect_file_headers(filepath: str) -> list[str]:
-    """Reads the first row of a CSV or Excel file and returns its headers."""
-    ext = os.path.splitext(filepath)[1].lower()
-    if ext == ".json":
-        # Handle simple JSON list of dicts for convenience/testing if needed, but not requested.
-        pass
-    if ext in (".xlsx", ".xls"):
-        try:
-            import openpyxl
-        except ImportError as exc:
-            raise ImportError("openpyxl is required to read Excel files.") from exc
-        
-        wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
-        if not wb.sheetnames:
-            wb.close()
-            raise ValueError("Excel file has no sheets.")
-        ws = wb[wb.sheetnames[0]]
-        rows_iter = ws.iter_rows(values_only=True)
-        try:
-            headers = next(rows_iter)
-        except StopIteration:
-            wb.close()
-            raise ValueError("Excel file is empty.")
-        wb.close()
-        return [str(h).strip() for h in headers if h is not None]
-    else:
-        # Default to CSV
-        for encoding in ("utf-8", "utf-8-sig", "latin1", "cp1252"):
-            try:
-                with open(filepath, "r", encoding=encoding) as fh:
-                    reader = csv.reader(fh)
-                    headers = next(reader)
-                    return [h.strip() for h in headers if h is not None]
-            except (UnicodeDecodeError, StopIteration):
-                continue
-        raise ValueError("Could not read file headers as CSV.")
+    if str(filepath).lower().endswith((".xlsx", ".xls")):
+        return [column for column in read_workbook_table(filepath)["headers"] if column]
+    with open(filepath, newline="", encoding="utf-8-sig") as handle:
+        return [column.strip() for column in next(csv.reader(handle), ()) if column.strip()]
 
 
 def read_file_rows(filepath: str) -> list[dict[str, Any]]:
-    """Reads CSV or Excel file and returns a list of dictionaries mapping header to value."""
-    ext = os.path.splitext(filepath)[1].lower()
-    if ext in (".xlsx", ".xls"):
-        try:
-            import openpyxl
-        except ImportError as exc:
-            raise ImportError("openpyxl is required to read Excel files.") from exc
-        
-        wb = openpyxl.load_workbook(filepath, read_only=True, data_only=True)
-        ws = wb[wb.sheetnames[0]]
-        rows_iter = ws.iter_rows(values_only=True)
-        try:
-            headers = [str(h).strip() for h in next(rows_iter) if h is not None]
-        except StopIteration:
-            wb.close()
-            return []
-        
-        rows = []
-        for row_values in rows_iter:
-            if all(v is None or (isinstance(v, str) and v.strip() == "") for v in row_values):
-                continue
-            # Match headers and values
-            row_dict = {}
-            for idx, val in enumerate(row_values):
-                if idx < len(headers):
-                    row_dict[headers[idx]] = val
-            rows.append(row_dict)
-        wb.close()
-        return rows
-    else:
-        # Default to CSV
-        for encoding in ("utf-8", "utf-8-sig", "latin1", "cp1252"):
-            try:
-                with open(filepath, "r", encoding=encoding) as fh:
-                    reader = csv.DictReader(fh)
-                    rows = []
-                    for row in reader:
-                        # Clean whitespace from keys and values
-                        cleaned = {k.strip(): (v.strip() if isinstance(v, str) else v) for k, v in row.items() if k is not None}
-                        # Skip empty rows
-                        if all(v is None or v == "" for v in cleaned.values()):
-                            continue
-                        rows.append(cleaned)
-                    return rows
-            except UnicodeDecodeError:
-                continue
-        raise ValueError("Could not parse file rows as CSV.")
+    if str(filepath).lower().endswith((".xlsx", ".xls")):
+        table = read_workbook_table(filepath)
+        return [{header: row[index] if index < len(row) else None
+                 for index, header in enumerate(table["headers"]) if header}
+                for row in table["rows"] if any(cell not in (None, "") for cell in row)]
+    with open(filepath, newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        return [{key.strip(): value for key, value in row.items() if key is not None}
+                for row in reader if any(value not in (None, "") for value in row.values())]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -139,6 +83,8 @@ def parse_date(val: Any) -> tuple[Optional[str], Optional[str]]:
     """
     if val is None or (isinstance(val, str) and val.strip() == ""):
         return None, "Date is missing"
+    if isinstance(val, date):
+        return (val.date() if isinstance(val, datetime) else val).isoformat(), None
     raw = str(val).strip()
     
     # Try parsing different formats
@@ -156,11 +102,13 @@ def parse_float(val: Any, field_name: str) -> tuple[float, Optional[str]]:
     """Parses value as float. Returns (float_val, error_msg_or_none)."""
     if val is None or (isinstance(val, str) and val.strip() == ""):
         return 0.0, None
-    raw = str(val).replace(",", "").strip()
-    try:
-        return float(raw), None
-    except ValueError:
-        return 0.0, f"Field '{field_name}' has non-numeric value '{val}'."
+    raw = str(val).strip()
+    decimal = r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?"
+    if not isinstance(val, bool) and (isinstance(val, (int, float)) or re.fullmatch(decimal, raw)):
+        amount = float(raw.replace(",", ""))
+        if isfinite(amount):
+            return amount, None
+    return 0.0, f"Field '{field_name}' must be a finite decimal."
 
 
 def ingest_purchase_register(

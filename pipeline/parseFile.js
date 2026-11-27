@@ -1,261 +1,128 @@
-/**
- * pipeline/parseFile.js
- * Native Node.js module to parse headers and rows from CSV files.
- * Provides fallback header detection and row ingestion without Python dependency.
- */
+const fs = require('node:fs');
+const { parse } = require('csv-parse/sync');
 
-const fs = require('fs');
+const MAX_ROWS = 10000;
+const MAX_COLUMNS = 128;
+const REQUIRED = ['invoice_number', 'vendor_gstin', 'taxable_value'];
+const FIELDS = [...REQUIRED, 'invoice_date', 'vendor_name', 'cgst', 'sgst', 'igst', 'total_itc_claimed'];
+const GSTIN = /^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const DECIMAL = /^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?$/;
 
-/**
- * Split CSV line handling quotes
- */
-function parseCsvLine(line) {
-  const result = [];
-  let current = '';
-  let inQuotes = false;
+function validateTable(headers, rows) {
+  if (!headers.length || headers.length > MAX_COLUMNS || rows.length > MAX_ROWS) {
+    throw new Error('Files must have at most 10,000 rows and 128 columns.');
+  }
+  const columns = headers.filter(Boolean);
+  if (!columns.length || new Set(columns.map(column => column.toLowerCase())).size !== columns.length) {
+    throw new Error('File headers are empty or duplicated.');
+  }
+  if (!rows.length) throw new Error('The file contains headers but no invoice rows.');
+  return { headers, rows };
+}
 
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"' || char === "'") {
-      if (inQuotes && line[i + 1] === char) {
-        current += char;
-        i++;
-      } else {
-        inQuotes = !inQuotes;
+function parseCsv(buffer) {
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text) || /^\s*(?:<|\{|\[|%PDF-)/.test(text)) {
+    throw new Error('A UTF-8 CSV file is required.');
+  }
+  let count = 0;
+  const [header, ...rows] = parse(text, {
+    bom: true, skip_empty_lines: true, max_record_size: 262144,
+    on_record(record) {
+      if (record.length > MAX_COLUMNS || ++count > MAX_ROWS + 1) {
+        throw new Error('Files must have at most 10,000 rows and 128 columns.');
       }
-    } else if (char === ',' && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += char;
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
-
-/**
- * Reads first non-empty line of CSV file and returns list of headers.
- */
-function detectCsvHeaders(filePath) {
-  const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-  const lines = content.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (line) {
-      const headers = parseCsvLine(line);
-      return headers.filter(h => h !== null && h !== undefined && h !== '');
-    }
-  }
-  throw new Error('CSV file is empty or contains no headers.');
-}
-
-/**
- * Reads CSV file and returns array of row objects mapping header -> value.
- */
-function readCsvRows(filePath) {
-  const content = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-  const lines = content.split(/\r?\n/);
-  let headers = null;
-  const rows = [];
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-
-    const values = parseCsvLine(line);
-    if (!headers) {
-      headers = values.map(h => h.trim());
-      continue;
-    }
-
-    const rowObj = {};
-    let hasValue = false;
-    headers.forEach((h, i) => {
-      const val = values[i] !== undefined ? values[i] : '';
-      rowObj[h] = val;
-      if (val !== '') hasValue = true;
-    });
-
-    if (hasValue) {
-      rows.append ? rows.push(rowObj) : rows.push(rowObj);
-    }
-  }
-
-  return rows;
-}
-
-function parseDateVal(val) {
-  if (!val) return [null, 'Date is missing'];
-  const raw = String(val).trim();
-  
-  // Try DD-MM-YYYY, DD/MM/YYYY, YYYY-MM-DD
-  let match = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
-  if (match) {
-    const d = match[1].padStart(2, '0');
-    const m = match[2].padStart(2, '0');
-    const y = match[3];
-    return [`${y}-${m}-${d}`, null];
-  }
-
-  match = raw.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
-  if (match) {
-    const y = match[1];
-    const m = match[2].padStart(2, '0');
-    const d = match[3].padStart(2, '0');
-    return [`${y}-${m}-${d}`, null];
-  }
-
-  return [null, `Date '${raw}' is in an unsupported format.`];
-}
-
-function parseFloatVal(val, fieldName) {
-  if (val === null || val === undefined || String(val).trim() === '') return [0.0, null];
-  const raw = String(val).replace(/,/g, '').trim();
-  const num = parseFloat(raw);
-  if (isNaN(num)) return [0.0, `Field '${fieldName}' has non-numeric value '${val}'.`];
-  return [num, null];
-}
-
-/**
- * Native Node JS Purchase Register Ingestion
- */
-function ingestPurchaseRegisterJs(filePath, mapping) {
-  const rows = readCsvRows(filePath);
-  const records = [];
-  const dataQualityFlags = [];
-  const issues = [];
-  
-  const GSTIN_RE = /^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/i;
-
-  const requiredMapped = ['invoice_number', 'vendor_gstin', 'taxable_value'];
-
-  rows.forEach((row, idx) => {
-    const rowNum = idx + 2;
-    let invoiceNumber = null;
-    const invCol = mapping.invoice_number;
-    if (invCol && row[invCol] !== undefined) {
-      invoiceNumber = String(row[invCol] || '').trim();
-    }
-
-    const rowMissing = [];
-    requiredMapped.forEach(req => {
-      const mappedCol = mapping[req];
-      if (!mappedCol || !Object.hasOwn(row, mappedCol)) {
-        rowMissing.push(req);
-      }
-    });
-
-    if (rowMissing.length > 0) {
-      issues.push({
-        row: rowNum,
-        invoice_number: invoiceNumber || '<unknown>',
-        field: 'mapping',
-        problem: `Row is missing required columns: ${rowMissing.join(', ')}`
-      });
-      return;
-    }
-
-    const rawInvNum = String(row[mapping.invoice_number] || '').trim().toUpperCase();
-    const rawGstin = String(row[mapping.vendor_gstin] || '').trim();
-    const rawTaxable = row[mapping.taxable_value];
-
-    const rawName = mapping.vendor_name ? row[mapping.vendor_name] : null;
-    const rawDate = mapping.invoice_date ? row[mapping.invoice_date] : null;
-    const rawCgst = mapping.cgst ? row[mapping.cgst] : null;
-    const rawSgst = mapping.sgst ? row[mapping.sgst] : null;
-    const rawIgst = mapping.igst ? row[mapping.igst] : null;
-    const rawItc = mapping.total_itc_claimed ? row[mapping.total_itc_claimed] : null;
-
-    const [taxableVal, errTax] = String(rawTaxable ?? '').trim() ? parseFloatVal(rawTaxable, 'taxable_value') : [null, null];
-    if (errTax) {
-      issues.push({ row: rowNum, invoice_number: rawInvNum, field: 'taxable_value', problem: errTax });
-      return;
-    }
-
-    const errList = [];
-    let parsedDate = null;
-    if (rawDate !== null && rawDate !== undefined && String(rawDate).trim() !== '') {
-      const [pDate, errDate] = parseDateVal(rawDate);
-      parsedDate = pDate;
-      if (errDate) errList.push(['invoice_date', errDate]);
-    }
-
-    const [cgstVal, errCgst] = parseFloatVal(rawCgst, 'cgst');
-    if (errCgst) errList.push(['cgst', errCgst]);
-
-    const [sgstVal, errSgst] = parseFloatVal(rawSgst, 'sgst');
-    if (errSgst) errList.push(['sgst', errSgst]);
-
-    const [igstVal, errIgst] = parseFloatVal(rawIgst, 'igst');
-    if (errIgst) errList.push(['igst', errIgst]);
-
-    let [itcVal, errItc] = String(rawItc ?? '').trim() ? parseFloatVal(rawItc, 'total_itc_claimed') : [null, null];
-    if (errItc) errList.push(['total_itc_claimed', errItc]);
-
-    const hasComponents = [rawCgst, rawSgst, rawIgst].some(value => String(value ?? '').trim());
-    if (!mapping.total_itc_claimed && hasComponents && !errCgst && !errSgst && !errIgst) {
-      itcVal = Math.round((cgstVal + sgstVal + igstVal) * 100) / 100;
-    }
-
-    if (errList.length > 0) {
-      errList.forEach(([fld, msg]) => {
-        issues.push({ row: rowNum, invoice_number: rawInvNum, field: fld, problem: msg });
-      });
-      return;
-    }
-
-    const validGstin = GSTIN_RE.test(rawGstin.toUpperCase());
-    const recordDict = {
-      source_row_number: idx + 1,
-      invoice_number: rawInvNum,
-      vendor_gstin: rawGstin.trim().toUpperCase(),
-      vendor_name: rawName !== null && rawName !== undefined ? String(rawName).trim() : null,
-      invoice_date: parsedDate,
-      taxable_value: taxableVal,
-      cgst: cgstVal,
-      sgst: sgstVal,
-      igst: igstVal,
-      total_itc_claimed: itcVal
-    };
-
-    if (!validGstin) {
-      dataQualityFlags.push({
-        vendor_gstin: rawGstin,
-        vendor_name: recordDict.vendor_name,
-        invoice_number: rawInvNum,
-        invoice_date: parsedDate,
-        flag_type: 'INVALID_GSTIN',
-        flag_detail: `GSTIN '${rawGstin}' failed structural format verification.`
-      });
-      issues.push({
-        row: rowNum,
-        invoice_number: rawInvNum,
-        field: 'vendor_gstin',
-        problem: `Invalid GSTIN format '${rawGstin}'`
-      });
-    } else {
-      records.push(recordDict);
-    }
-  });
-
-  const skipped = rows.length - records.length - dataQualityFlags.length;
-  return {
-    records,
-    data_quality_flags: dataQualityFlags,
-    summary: {
-      total: rows.length,
-      clean: records.length,
-      flagged: dataQualityFlags.length,
-      skipped,
-      issues_count: issues.length
+      return record;
     },
-    issues
-  };
+  });
+  if (!header) throw new Error('The CSV file is empty.');
+  return validateTable(header.map(value => value.trim()), rows);
 }
 
-module.exports = {
-  detectCsvHeaders,
-  readCsvRows,
-  ingestPurchaseRegisterJs
-};
+function checkedMapping(headers, mapping) {
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) throw new Error('A column mapping is required.');
+  const entries = Object.entries(mapping).filter(([, column]) => column !== '');
+  if (entries.some(([field, column]) => !FIELDS.includes(field) || typeof column !== 'string' || !headers.includes(column))) {
+    throw new Error('The mapping references an unknown field or file column.');
+  }
+  const selected = Object.fromEntries(entries);
+  if (REQUIRED.some(field => !Object.hasOwn(selected, field))) throw new Error('Required mapping: invoice number, vendor GSTIN and taxable value.');
+  if (new Set(Object.values(selected)).size !== entries.length) throw new Error('Map each source column to at most one field.');
+  return selected;
+}
+
+function dateValue(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  const indian = /^(\d{2})([/-])(\d{2})\2(\d{4})$/.exec(text);
+  if (!iso && !indian) throw new Error('Expected DD-MM-YYYY, DD/MM/YYYY or YYYY-MM-DD.');
+  const candidate = iso ? text : `${indian[4]}-${indian[3]}-${indian[1]}`;
+  const parsed = new Date(candidate + 'T00:00:00Z');
+  if (!Number.isFinite(parsed.getTime()) || candidate.startsWith('0000') || parsed.toISOString().slice(0, 10) !== candidate) {
+    throw new Error('The date is not a valid calendar date.');
+  }
+  return candidate;
+}
+
+function amount(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const numeric = typeof value === 'number' ? value : Number(text.replaceAll(',', ''));
+  if ((!DECIMAL.test(text) && typeof value !== 'number') || !Number.isFinite(numeric)) {
+    throw new Error('Expected a finite decimal amount.');
+  }
+  return numeric;
+}
+
+function normalizeRows(table, mapping) {
+  const selected = checkedMapping(table.headers, mapping);
+  const positions = Object.fromEntries(Object.entries(selected).map(([field, column]) => [field, table.headers.indexOf(column)]));
+  const records = [];
+  const flagged_records = [];
+  const data_quality_flags = [];
+  const issues = [];
+  for (const [index, row] of table.rows.entries()) {
+    if (row.every(value => !String(value ?? '').trim())) continue;
+    const get = field => row[positions[field]];
+    const invoice_number = String(get('invoice_number') ?? '').trim().toUpperCase() || null;
+    const vendor_gstin = String(get('vendor_gstin') ?? '').trim().toUpperCase() || null;
+    const issue = (field, problem) => issues.push({ row: index + 2, invoice_number, field, problem });
+    const record = {
+      source_row_number: index + 1, invoice_number, vendor_gstin,
+      vendor_name: String(get('vendor_name') ?? '').trim() || null,
+    };
+    const initialIssues = issues.length;
+    for (const field of ['invoice_date', 'taxable_value', 'cgst', 'sgst', 'igst', 'total_itc_claimed']) {
+      try {
+        record[field] = (field === 'invoice_date' ? dateValue : amount)(get(field));
+      } catch (error) {
+        issue(field, error.message);
+      }
+    }
+    if (issues.length !== initialIssues) continue;
+    if (!selected.total_itc_claimed) {
+      const components = [record.cgst, record.sgst, record.igst].filter(value => value !== null);
+      record.total_itc_claimed = components.length ? Math.round(components.reduce((sum, value) => sum + value, 0) * 100) / 100 : null;
+    }
+    if (!GSTIN.test(vendor_gstin ?? '')) {
+      const flag_detail = 'Invalid vendor GSTIN.';
+      issue('vendor_gstin', flag_detail);
+      data_quality_flags.push({ ...record, flag_type: 'INVALID_GSTIN', flag_detail });
+      flagged_records.push(record);
+    } else {
+      records.push(record);
+    }
+  }
+  const total = table.rows.filter(row => row.some(value => String(value ?? '').trim())).length;
+  return { records, flagged_records, data_quality_flags, issues, summary: {
+    total, clean: records.length, flagged: flagged_records.length,
+    skipped: total - records.length - flagged_records.length, issues_count: issues.length,
+  } };
+}
+
+function ingestPurchaseRegisterJs(filePath, mapping) {
+  return normalizeRows(parseCsv(fs.readFileSync(filePath)), mapping);
+}
+
+module.exports = { parseCsv, validateTable, checkedMapping, normalizeRows, ingestPurchaseRegisterJs };
