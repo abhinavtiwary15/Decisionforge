@@ -21,7 +21,7 @@ The script:
   5. Groups by client_gstin and sums itc_at_risk.
   6. Repeats each pipeline 3 times, records individual and average runtimes.
   7. Prints a formatted results table.
-  8. Saves per-run timings to /data/benchmark_results.csv.
+  8. Saves mean timings and provenance to data/benchmark_results.csv.
 
 Notes:
   - cudf must be installed and a CUDA GPU must be present. If not, the script
@@ -32,8 +32,9 @@ Notes:
 import sys
 import time
 import argparse
-import csv
 import os
+
+from benchmark_summary import write_summary
 
 
 # ---------------------------------------------------------------------------
@@ -320,26 +321,7 @@ def main():
     print(f"\nRow count used: {row_count:,}")
     print(f"pandas avg: {pandas_avg:.4f}s  |  cudf avg: {cudf_avg:.4f}s  |  GPU speedup: {speedup:.2f}x\n")
 
-    # --- Save results to CSV
-    os.makedirs(os.path.dirname(output_path) if os.path.dirname(output_path) else ".", exist_ok=True)
-
-    with open(output_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        # Header
-        header = (
-            ["row_count", "backend", "run_number", "time_sec",
-             "pandas_avg_sec", "cudf_avg_sec", "speedup_factor"]
-        )
-        writer.writerow(header)
-
-        # pandas rows
-        for i, t in enumerate(pandas_times, start=1):
-            writer.writerow([row_count, "pandas", i, round(t, 6),
-                             round(pandas_avg, 6), round(cudf_avg, 6), round(speedup, 4)])
-        # cudf rows
-        for i, t in enumerate(cudf_times, start=1):
-            writer.writerow([row_count, "cudf", i, round(t, 6),
-                             round(pandas_avg, 6), round(cudf_avg, 6), round(speedup, 4)])
+    write_summary(output_path, row_count, pandas_avg, cudf_avg)
 
     print(f"Results saved to: {output_path}")
 

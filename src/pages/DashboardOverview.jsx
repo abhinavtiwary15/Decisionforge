@@ -48,12 +48,17 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
   // Selected client for filtering
   const [selectedClient, setSelectedClient] = useState('');
   const [trendData, setTrendData] = useState([]);
+  const [trendError, setTrendError] = useState(null);
   const [trendLoading, setTrendLoading] = useState(false);
 
   useEffect(() => {
+    let active = true;
     async function loadTrend() {
       setTrendLoading(true);
+      setTrendError(null);
       const { data, error } = await api.getAnalyticsTrend(selectedClient);
+      if (!active) return;
+      setTrendError(error);
       if (!error && Array.isArray(data) && data.length > 0) {
         setTrendData(data.map(t => {
           const total = safeInt(t.total_invoices);
@@ -69,11 +74,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
           };
         }));
       } else {
-        setTrendData([
-          { month: '2026-01', matches: 0, mismatches: 0 },
-          { month: '2026-02', matches: 0, mismatches: 0 },
-          { month: '2026-03', matches: 0, mismatches: 0 }
-        ]);
+        setTrendData([]);
       }
       setTrendLoading(false);
     }
@@ -84,13 +85,12 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
         limit: 5,
         ...(selectedClient ? { client_gstin: selectedClient } : {})
       });
-      if (reconData?.data) {
-        setRecentMismatches(Array.isArray(reconData.data) ? reconData.data : []);
-      }
+      if (active) setRecentMismatches(Array.isArray(reconData?.data) ? reconData.data : []);
     }
 
     loadTrend();
     loadCriticals();
+    return () => { active = false; };
   }, [selectedClient]);
 
   // Filtered views based on selectedClient
@@ -104,15 +104,21 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
 
   // Aggregate stats
   const totalITCRisk     = displayedClients.reduce((acc, c) => acc + safeFloat(c.total_itc_at_risk), 0);
-  const totalInvoices    = displayedClients.reduce((acc, c) => acc + safeInt(c.total_invoice_count), 0);
-  const cleanMatches     = displayedClients.reduce((acc, c) => acc + safeInt(c.clean_match_count), 0);
-  const cleanMatchRate   = totalInvoices > 0 ? (cleanMatches / totalInvoices) * 100 : 0;
-  const mismatchCount    = displayedClients.reduce((acc, c) =>
-    acc + safeInt(c.missing_in_2b_count) + safeInt(c.amount_mismatch_count) + safeInt(c.duplicate_claim_count), 0);
+  const cleanMatches = displayedClients.reduce((acc, client) => acc + safeInt(client.clean_match_count), 0);
+  const mismatchCount = displayedClients.reduce((acc, client) =>
+    acc + safeInt(client.missing_in_2b_count) + safeInt(client.amount_mismatch_count) + safeInt(client.duplicate_claim_count)
+      + safeInt(client.timing_difference_count) + safeInt(client.missing_in_register_count), 0);
+  const classifiedCount = cleanMatches + mismatchCount;
+  const cleanMatchRate = classifiedCount ? `${(100 * cleanMatches / classifiedCount).toFixed(1)}%` : 'No data';
+
 
   if (loading) {
     return <SkeletonPage title="GST Reconciliation Console" />;
   }
+
+  if (contextData?.sourceError) return <h1 className="page-title">GST Reconciliation Console</h1>;
+
+  const flagsUnavailable = contextData?.prefetchDone && contextData.dataQuality === null;
 
   return (
     <div className="space-y-6 font-sans">
@@ -120,7 +126,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
       {errors.length > 0 && (
         <div className="bg-paper border border-vermillion border-opacity-40 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
           <div>
-            <p className="text-xs font-sans font-semibold text-vermillion mb-1">Backend service error (500) — could not fetch live data.</p>
+            <p className="text-xs font-sans font-semibold text-vermillion mb-1">Some data could not be loaded.</p>
             {errors.map((e, i) => (
               <p key={i} className="text-[11px] font-mono text-vermillion">{e}</p>
             ))}
@@ -178,19 +184,19 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
         </div>
         <div className="bg-paper p-4 border border-ink border-opacity-15">
           <p className="label-caps">Clean Match Rate</p>
-          <p className="font-mono text-xl font-bold text-brass mt-1 tabular-nums">{cleanMatchRate.toFixed(1)}%</p>
-          <p className="text-[10px] text-ink-55 mt-1">Target benchmark: &gt;95.0%</p>
+          <p className="font-mono text-xl font-bold text-brass mt-1 tabular-nums">{cleanMatchRate}</p>
+          <p className="text-[10px] text-ink-55 mt-1">Clean matches as a share of classified rows</p>
         </div>
         <div className="bg-paper p-4 border border-ink border-opacity-15">
           <p className="label-caps">Identified Mismatches</p>
           <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">
             {mismatchCount.toLocaleString('en-IN')}
           </p>
-          <p className="text-[10px] text-ink-55 mt-1">Requires vendor contact</p>
+          <p className="text-[10px] text-ink-55 mt-1">All five mismatch types in the selected scope</p>
         </div>
         <div className="bg-paper p-4 border border-ink border-opacity-15 border-l-2 border-l-vermillion">
           <p className="label-caps text-vermillion!">Needs Attention</p>
-          <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{dataQualityFlags.length} Flags</p>
+          <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{flagsUnavailable ? 'Unavailable' : `${displayedFlags.length} flags`}</p>
           <p className="text-[10px] text-ink-55 mt-1">Invalid GSTIN structural failures</p>
         </div>
       </div>
@@ -208,8 +214,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
             <div>
               <h2 className="section-header">Data Quality Flags: Action Required</h2>
               <p className="text-[11px] text-ink-60 font-sans">
-                {dataQualityFlags.length} record{dataQualityFlags.length !== 1 ? 's' : ''} failed GSTIN
-                structural validation and must be corrected before financial auditing.
+                {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} invalid GSTIN flags in the selected scope.`}
               </p>
             </div>
           </div>
@@ -226,7 +231,9 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
 
         {dqExpanded && (
           <div className="border-t border-ink border-opacity-10 overflow-x-auto">
-            {dataQualityFlags.length === 0 ? (
+            {flagsUnavailable ? (
+              <p role="alert" className="p-4 text-xs text-vermillion">Data quality unavailable.</p>
+            ) : displayedFlags.length === 0 ? (
               <p className="p-4 text-xs text-ink-55 italic font-sans">No data quality flags found.</p>
             ) : (
               <table className="w-full text-left font-sans text-xs">
@@ -279,6 +286,10 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
               <div className="h-full flex items-center justify-center text-xs font-mono text-ink-50 animate-pulse">
                 Loading trend data…
               </div>
+            ) : trendError ? (
+              <p role="alert">Trend data unavailable.</p>
+            ) : trendData.length === 0 ? (
+              <p>No trend data for the selected scope.</p>
             ) : (
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={trendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>

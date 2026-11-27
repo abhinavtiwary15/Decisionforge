@@ -555,3 +555,10 @@ def main():
 if __name__ == "__main__":
     main()
 
+def pytest_generate_tests(metafunc):
+    if "edge_case" in metafunc.fixturenames:
+        metafunc.parametrize("edge_case", [case[2] for case in TESTS], ids=[case[0] for case in TESTS])
+
+
+def test_scoring_edge_case(edge_case):
+    assert edge_case()

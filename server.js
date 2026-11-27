@@ -5,11 +5,14 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const multer = require('multer');
 const crypto = require('crypto');
-const { generateExplanation, generateCommunicationDraft } = require('./pipeline/aiService.js');
+const { getFallbackExplanation, getFallbackCommunication, generateExplanation, generateCommunicationDraft } = require('./pipeline/aiService.js');
+
+const { demoMode, tagDemoResponses, unavailable, benchmark } = require('./server/data-source.js');
 
 const app = express();
 const PORT = 3001;
 
+app.use(tagDemoResponses);
 app.use(cors());
 app.use(express.json());
 
@@ -114,6 +117,12 @@ function _subprocessFailFallback(row) {
 //      Server.js uses whatever Python returns — no re-derivation.
 //   3. Python subprocess fails entirely → _subprocessFailFallback() (generic).
 async function enrichWithExplanations(rows) {
+  if (demoMode()) return rows.map(row => ({
+    ...row,
+    explanation: getFallbackExplanation({
+      ...row, purchase_register_amount: row.pr_total_itc_claimed, gstr2b_amount: row.b_itc_available,
+    }),
+  }));
   if (!rows || rows.length === 0) return rows;
 
   const expCache = loadExplanationCache();
@@ -214,6 +223,7 @@ app.use((req, res, next) => {
 // ──────────────────────────────────────────────────────────────────────────────
 let bigqueryClientInstance = null;
 function getBigQueryClient() {
+  if (demoMode()) return null;
   if (bigqueryClientInstance) return bigqueryClientInstance;
   if (!process.env.BIGQUERY_CREDENTIALS && process.env.VERCEL) {
     return null;
@@ -285,7 +295,7 @@ function normalizeClientRow(row) {
 
 
 // ──────────────────────────────────────────────────────────────────────────────
-// MOCK DATA (fallback when BQ is unavailable / dev offline)
+// DEMO FIXTURES
 // ──────────────────────────────────────────────────────────────────────────────
 const MOCK_CLIENTS = [
   { client_gstin: '07FTCJJ3204D7Z5', total_invoice_count: 2478, clean_match_count: 1203, timing_difference_count: 746, missing_in_2b_count: 259, amount_mismatch_count: 170, missing_in_register_count: 0, duplicate_claim_count: 100, invalid_gstin_count: 3, total_itc_at_risk: 3567438.79 },
@@ -412,8 +422,11 @@ async function saveRegisteredClient(newEntry) {
   }
 }
 
+app.get('/api/health', (req, res) => res.json({ status: 'ok', environment: 'local' }));
+
 // 1. GET /api/clients  (TTL: 120s — stable summary stats)
 app.get('/api/clients', async (req, res) => {
+  if (demoMode()) return res.json(MOCK_CLIENTS);
   let bqClients = [];
   const bq = getBigQueryClient();
   if (bq) {
@@ -423,11 +436,11 @@ app.get('/api/clients', async (req, res) => {
       });
       bqClients = rows.map(normalizeClientRow).filter(c => c.client_gstin && !isTestGstin(c.client_gstin));
     } catch (err) {
-      console.warn('[/api/clients] BQ failed, using fallback:', err.message);
-      bqClients = MOCK_CLIENTS;
+      console.warn('[/api/clients] BQ failed:', err.message);
+      return unavailable(res);
     }
   } else {
-    bqClients = MOCK_CLIENTS;
+    return unavailable(res);
   }
 
   // Merge registered clients that aren't yet in BQ summary
@@ -564,11 +577,12 @@ app.get('/api/reconciliation', async (req, res) => {
       const enriched = await enrichWithExplanations(rows.map(formatBqRow));
       return res.json({ data: enriched, total, limit: params.limit, offset: params.offset });
     } catch (err) {
-      console.warn('[/api/reconciliation] BQ query failed, using fallback:', err.message);
+      console.warn('[/api/reconciliation] BQ query failed:', err.message);
     }
   }
 
   // Local mock fallback — filter + paginate in memory (only ~16 rows)
+  if (!demoMode()) return unavailable(res);
   let filtered = [...MOCK_RECONCILIATION];
   if (client_gstin)  filtered = filtered.filter(i => i.client_gstin  === client_gstin);
   if (risk_label)    filtered = filtered.filter(i => i.risk_label     === risk_label);
@@ -620,11 +634,12 @@ app.get('/api/reconciliation/detail', async (req, res) => {
       // BQ returned 0 rows — invoice not found in live database
       return res.status(404).json({ error: `Invoice ${invoice_number} for vendor ${vendor_gstin} not found.` });
     } catch (err) {
-      console.warn('[/api/reconciliation/detail] BQ failed, using fallback:', err.message);
+      console.warn('[/api/reconciliation/detail] BQ failed:', err.message);
     }
   }
 
-  // No BQ client or BQ query failed — fall back to dev mock data
+  // Demo fixtures
+  if (!demoMode()) return unavailable(res);
   const found = MOCK_RECONCILIATION.find(i => i.invoice_number === invoice_number && i.vendor_gstin === vendor_gstin);
   if (found) {
     const enriched = await enrichWithExplanations([found]);
@@ -654,18 +669,29 @@ app.get('/api/communication/draft', async (req, res) => {
         row = formatBqRow(rows[0]);
       }
     } catch (err) {
-      console.warn('[/api/communication/draft] BQ query failed, using fallback:', err.message);
+      console.warn('[/api/communication/draft] BQ query failed:', err.message);
+      return unavailable(res);
     }
   }
 
   if (!row) {
-    // No BQ client or BQ query failed — fall back to dev mock data only
+    if (!demoMode()) {
+      if (!bq) return unavailable(res);
+      return res.status(404).json({ error: 'Invoice not found.' });
+    }
+    // Demo fixtures only
     const found = MOCK_RECONCILIATION.find(i => i.invoice_number === invoice_number && i.vendor_gstin === vendor_gstin);
     if (found) {
       row = found;
     } else {
       return res.status(404).json({ error: `Invoice ${invoice_number} for vendor ${vendor_gstin} not found — cannot generate draft.` });
     }
+  }
+
+  if (demoMode()) {
+    return res.json({ draft: getFallbackCommunication({
+      ...row, purchase_register_amount: row.pr_total_itc_claimed, gstr2b_amount: row.b_itc_available,
+    }, draft_type, lang) });
   }
 
   // 2. Lookup Cache
@@ -713,41 +739,15 @@ app.get('/api/data-quality', async (req, res) => {
       console.log(`[/api/data-quality] BQ returned ${dbFlags.length} live row(s).`);
       return res.json(dbFlags);
     } catch (err) {
-      console.warn('[/api/data-quality] BQ failed, using fallback:', err.message);
+      console.warn('[/api/data-quality] BQ failed:', err.message);
     }
   }
+  if (!demoMode()) return unavailable(res);
   return res.json(MOCK_DATA_QUALITY_FLAGS);
 });
 
 // 5. GET /api/benchmark  (TTL: 300s — completely static CSV, never changes)
-app.get('/api/benchmark', (req, res) => {
-  const csvPath = path.join(__dirname, 'data', 'benchmark_results.csv');
-  try {
-    if (fs.existsSync(csvPath)) {
-      const lines = fs.readFileSync(csvPath, 'utf8').trim().split('\n');
-      const headers = lines[0].split(',');
-      const data = lines.slice(1).map(line => {
-        const values = line.split(',');
-        const obj = {};
-        headers.forEach((h, i) => { const v = values[i]; obj[h.trim()] = isNaN(v) ? v.trim() : parseFloat(v); });
-        return obj;
-      });
-      // Extend TTL to 5 minutes for truly static data
-      setCache(req.originalUrl, data, 300_000);
-      return res.json(data);
-    }
-  } catch (err) {
-    console.error('[/api/benchmark] CSV read failed:', err.message);
-  }
-  return res.json([
-    { Scale: 500,   Backend: 'pandas', 'Time (s)': 0.018, _isFallback: true },
-    { Scale: 500,   Backend: 'cudf',   'Time (s)': 0.024, _isFallback: true },
-    { Scale: 5000,  Backend: 'pandas', 'Time (s)': 0.055, _isFallback: true },
-    { Scale: 5000,  Backend: 'cudf',   'Time (s)': 0.020, _isFallback: true },
-    { Scale: 50000, Backend: 'pandas', 'Time (s)': 0.853, _isFallback: true },
-    { Scale: 50000, Backend: 'cudf',   'Time (s)': 0.123, _isFallback: true },
-  ]);
-});
+app.get('/api/benchmark', benchmark);
 
 // 6. Cache stats endpoint (useful for debugging)
 app.get('/api/cache-stats', (req, res) => {
@@ -783,10 +783,11 @@ app.get('/api/analytics/risk-by-client', async (req, res) => {
       });
       return res.json(rows.map(formatBqRow));
     } catch (err) {
-      console.warn('[/api/analytics/risk-by-client] BQ failed, using fallback:', err.message);
+      console.warn('[/api/analytics/risk-by-client] BQ failed:', err.message);
     }
   }
   // Minimal mock fallback: derive from MOCK_RECONCILIATION
+  if (!demoMode()) return unavailable(res);
   const byClient = {};
   MOCK_RECONCILIATION.forEach(r => {
     const k = r.client_gstin || 'UNKNOWN';
@@ -837,10 +838,11 @@ app.get('/api/analytics/trend', async (req, res) => {
       });
       return res.json(rows.map(formatBqRow));
     } catch (err) {
-      console.warn('[/api/analytics/trend] BQ failed, using fallback:', err.message);
+      console.warn('[/api/analytics/trend] BQ failed:', err.message);
     }
   }
   // Mock fallback — optionally filtered by client_gstin
+  if (!demoMode()) return unavailable(res);
   const source = client_gstin
     ? MOCK_RECONCILIATION.filter(r => r.client_gstin === client_gstin)
     : MOCK_RECONCILIATION;
@@ -883,11 +885,12 @@ app.get('/api/vendor-summary', async (req, res) => {
       });
       return res.json(rows.map(formatBqRow));
     } catch (err) {
-      console.warn('[/api/vendor-summary] BQ failed, using fallback:', err.message);
+      console.warn('[/api/vendor-summary] BQ failed:', err.message);
     }
   }
 
   // Mock fallback: derive per-vendor aggregation from MOCK_RECONCILIATION
+  if (!demoMode()) return unavailable(res);
   const byVendor = {};
   MOCK_RECONCILIATION.forEach(r => {
     const k = r.vendor_gstin;
@@ -976,7 +979,7 @@ setInterval(() => {
       uploadSessions.delete(fileId);
     }
   }
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref();
 
 // Endpoint A: Upload file, detect columns and fetch mapping if any
 app.post('/api/purchase-register/upload', upload.single('file'), (req, res) => {

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useAppData } from './AppDataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import Sidebar from './components/Sidebar';
 import SettingsPanel from './components/SettingsPanel';
@@ -12,6 +13,7 @@ import ReportsAnalytics from './pages/ReportsAnalytics';
 import PurchaseRegisterUpload from './pages/PurchaseRegisterUpload';
 
 export default function App() {
+  const { source, sourceError } = useAppData();
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [selectedInvoice, setSelectedInvoice] = useState(null);
   // Signals InvoiceDetail to auto-open a draft type when navigating from Mismatch page
@@ -90,6 +92,12 @@ export default function App() {
       />
 
       <main className="flex-1 p-4 md:p-8 md:ml-64 min-h-screen w-full max-w-full overflow-x-hidden">
+        {source === 'demo' && (
+          <p role="status" className="mb-4 border border-brass bg-paper p-3 font-bold">DEMO DATA · Exports are disabled.</p>
+        )}
+        {sourceError && (
+          <p role="alert" className="mb-4 border border-vermillion bg-paper p-3 text-vermillion">Live data unavailable. {sourceError}</p>
+        )}
         {/* Per-page error boundary: each page gets its own boundary so a
             crash in one page doesn't take down the sidebar or other pages. */}
         <ErrorBoundary key={currentPage}>

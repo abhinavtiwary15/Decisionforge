@@ -52,13 +52,7 @@ export default function SettingsPanel({ open, onClose }) {
   const [clientAddSuccess, setClientAddSuccess] = useState('');
   const [submittingClient, setSubmittingClient] = useState(false);
 
-  const [profile, setProfile] = useState({
-    name:    'ASHOK KAPOOR',
-    role:    'Lead Chartered Accountant',
-    firm:    'Kapoor & Associates Ltd',
-    license: 'CA-2026-987123',
-    email:   'a.kapoor@kapoor-associates.com',
-  });
+  const [profile, setProfile] = useState({ name: '', role: '', firm: '', license: '', email: '' });
 
   const [thresholds, setThresholds] = useState({
     criticalRisk:     '50000',
@@ -70,7 +64,7 @@ export default function SettingsPanel({ open, onClose }) {
   const [integrations, setIntegrations] = useState({
     projectId:     'decisionforge-501312',
     datasetId:     'gst_notices',
-    localFallback: 'Enabled when offline/unauthorized',
+    localFallback: 'Demo fixtures require DEMO_MODE=true',
   });
 
   const [saveStatus, setSaveStatus] = useState(null); // null | 'success' | 'error'
@@ -104,7 +98,12 @@ export default function SettingsPanel({ open, onClose }) {
     // Thresholds and Integrations are preview-only and have no Save button.
     if (section !== 'profile') return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    updateProfile(profile);
+    const name = profile.name.trim();
+    if (!name) {
+      setSaveStatus('error');
+      return;
+    }
+    updateProfile({ ...profile, name });
     setSaveStatus('success');
     saveTimer.current = setTimeout(() => setSaveStatus(null), 3000);
   };
@@ -181,7 +180,7 @@ export default function SettingsPanel({ open, onClose }) {
             <div className="space-y-4">
               <p className="text-[10px] text-ink-45 font-mono uppercase tracking-wider">Auditor Identity — appears on generated PDF reports</p>
               <Field label="Full Name">
-                <input type="text" value={profile.name}
+                <input type="text" required aria-label="Preparer name" value={profile.name}
                   onChange={e => setProfile({ ...profile, name: e.target.value })}
                   className="input-field" />
               </Field>
@@ -207,6 +206,7 @@ export default function SettingsPanel({ open, onClose }) {
                     className="input-field" />
                 </Field>
               </div>
+              {saveStatus === 'error' && <p role="alert" className="text-vermillion text-xs">Enter a preparer name before saving.</p>}
               <SaveRow status={saveStatus} onSave={() => handleSave('profile')} />
             </div>
           )}

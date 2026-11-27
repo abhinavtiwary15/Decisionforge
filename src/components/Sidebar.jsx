@@ -14,8 +14,8 @@ const navItems = [
 
 export default function Sidebar({ currentPage, setCurrentPage, mobileOpen, onCloseMobile, onOpenSettings }) {
   const { profile } = useAppData();
-  const auditorName = profile?.name || 'ASHOK KAPOOR';
-  const auditorRole = profile?.role || 'Lead Chartered Accountant';
+  const auditorName = profile?.name || 'No preparer set';
+  const auditorRole = profile?.role || '';
 
   return (
     <>

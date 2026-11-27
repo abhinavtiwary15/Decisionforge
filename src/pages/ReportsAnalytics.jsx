@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { benchmarkSeries } from '../benchmark.mjs';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer,
   CartesianGrid, Cell, PieChart, Pie, AreaChart, Area
@@ -80,9 +81,11 @@ function buildPDF({ reportType, selectedClient, profile, riskByClient, trendData
     : reportType === 'compliance' ? 'Vendor Compliance Assessment'
     : 'Data Quality Defect List');
   row('Client GSTIN Scope', selectedClient || 'All Entities');
-  row('Prepared By', profile?.name || 'ASHOK KAPOOR');
-  row('Firm / Organisation', profile?.firm || 'Kapoor & Associates Ltd');
-  row('ICA Licence', profile?.license || 'CA-2026-987123');
+  if (profile?.name?.trim()) {
+    row('Prepared By', profile.name.trim());
+    if (profile.firm?.trim()) row('Firm / Organisation', profile.firm.trim());
+    if (profile.license?.trim()) row('ICA Licence', profile.license.trim());
+  }
   divider();
 
   if (reportType === 'quality') {
@@ -258,16 +261,19 @@ export default function ReportsAnalytics() {
   const [trendData, setTrendData]         = useState([]);
   const [analyticsLoading, setAnalyticsLoading] = useState(true);
   const [analyticsError, setAnalyticsError]     = useState(null);
+  const [analyticsScope, setAnalyticsScope] = useState(null);
+  const analyticsRequest = useRef(0);
 
   const [reportStatus, setReportStatus]   = useState(null); // null | 'generating' | 'success' | 'error'
   const [reportError, setReportError]     = useState('');
+  const [quality, setQuality] = useState(null);
 
   // Dynamic mismatch distribution derived from selectedClient or all clients
   const activeClients = selectedClient
     ? clients.filter(c => c.client_gstin === selectedClient)
     : clients;
 
-  const dynamicMismatchDistribution = [
+  const mismatchDistribution = [
     { name: 'Clean Matches',   value: activeClients.reduce((s, c) => s + safeInt(c.clean_match_count), 0), color: C.ink },
     { name: 'Timing Diff',     value: activeClients.reduce((s, c) => s + safeInt(c.timing_difference_count), 0), color: '#6B6348' },
     { name: 'Missing in 2B',   value: activeClients.reduce((s, c) => s + safeInt(c.missing_in_2b_count), 0), color: C.red },
@@ -275,47 +281,20 @@ export default function ReportsAnalytics() {
     { name: 'Duplicate',       value: activeClients.reduce((s, c) => s + safeInt(c.duplicate_claim_count), 0), color: '#D44A1A' },
     { name: 'Missing in Reg',  value: activeClients.reduce((s, c) => s + safeInt(c.missing_in_register_count), 0), color: '#4A3F2A' },
   ];
-  const dynamicTotal = dynamicMismatchDistribution.reduce((s, d) => s + d.value, 0);
-
-  // If dynamicTotal > 0, use real computed distribution; otherwise use baseline
-  const mismatchDistribution = dynamicTotal > 0 ? dynamicMismatchDistribution : [
-    { name: 'Clean Matches',   value: 23921, color: C.ink },
-    { name: 'Timing Diff',     value: 14990, color: '#6B6348' },
-    { name: 'Missing in 2B',   value:  5081, color: C.red },
-    { name: 'Amt Mismatch',    value:  3584, color: C.brass },
-    { name: 'Duplicate',       value:  1980, color: '#D44A1A' },
-    { name: 'Missing in Reg',  value:  1472, color: '#4A3F2A' },
-  ];
   const totalRows = mismatchDistribution.reduce((s, d) => s + d.value, 0);
-
-  // ── Process benchmark helper ──
-  function processBenchmark(data) {
-    if (!Array.isArray(data)) return [];
-    const scales = [...new Set(data.map(item => item.Scale))];
-    return scales.map(scale => {
-      const pandasRow = data.find(item => item.Scale === scale && item.Backend === 'pandas');
-      const cudfRow   = data.find(item => item.Scale === scale && item.Backend === 'cudf');
-      return {
-        rawScale: Number(scale),
-        scale: `${Number(scale).toLocaleString()} rows`,
-        pandas: pandasRow ? safeFloat(pandasRow['Time (s)']) : 0,
-        cudf:   cudfRow   ? safeFloat(cudfRow['Time (s)'])   : 0,
-      };
-    });
-  }
 
   // ── Fetch core data ──
   useEffect(() => {
     if (contextData?.prefetchDone) {
       setClients(contextData.clients || []);
-      setBenchmarkData(processBenchmark(contextData.benchmark || []));
+      setBenchmarkData(benchmarkSeries(contextData.benchmark || []));
       setLoading(false);
       return;
     }
     async function fetchCore() {
       setLoading(true);
       const [bRes, cRes] = await Promise.all([api.getBenchmark(), api.getClients()]);
-      if (!bRes.error) setBenchmarkData(processBenchmark(bRes.data));
+      if (!bRes.error) setBenchmarkData(benchmarkSeries(bRes.data));
       if (!cRes.error) setClients(cRes.data || []);
       setLoading(false);
     }
@@ -324,19 +303,24 @@ export default function ReportsAnalytics() {
 
   // ── Fetch analytics data ──
   const fetchAnalytics = async (clientGstin = selectedClient) => {
+    const request = ++analyticsRequest.current;
     setAnalyticsLoading(true);
     setAnalyticsError(null);
     const [rbcRes, trendRes] = await Promise.all([
       api.getAnalyticsRiskByClient(),
       api.getAnalyticsTrend(clientGstin),
     ]);
+    if (request !== analyticsRequest.current) return;
     const err = rbcRes.error || trendRes.error;
     if (err) {
       setAnalyticsError(err);
+      setRiskByClient([]);
+      setTrendData([]);
     } else {
       setRiskByClient(rbcRes.data || []);
       setTrendData(trendRes.data || []);
     }
+    setAnalyticsScope(clientGstin);
     setAnalyticsLoading(false);
   };
 
@@ -344,10 +328,22 @@ export default function ReportsAnalytics() {
     fetchAnalytics(selectedClient);
   }, [selectedClient]);
 
-  const targetScale = benchmarkData.find(item => item.rawScale === 50000);
-  const speedup = (targetScale && targetScale.cudf > 0)
-    ? (targetScale.pandas / targetScale.cudf).toFixed(2)
-    : '6.96';
+  const targetScale = benchmarkData.at(-1);
+  const speedup = targetScale && (targetScale.pandas / targetScale.cudf).toFixed(2);
+  const demo = contextData?.source === 'demo';
+  const qualityReady = quality && !quality.error && quality.source !== 'demo' && Array.isArray(quality.data);
+  const exportAllowed = contextData?.source === 'live' && (reportType === 'quality'
+    ? qualityReady
+    : !contextData.sourceError && !analyticsLoading && !analyticsError && analyticsScope === selectedClient);
+
+  useEffect(() => {
+    if (reportType !== 'quality' || demo) return;
+    let active = true;
+    api.getDataQuality().then(result => {
+      if (active) setQuality(result);
+    });
+    return () => { active = false; };
+  }, [reportType, demo]);
 
   // ── Filtered risk-by-client for charts ──
   const displayRiskByClient = selectedClient
@@ -377,24 +373,18 @@ export default function ReportsAnalytics() {
   // ── PDF generation ──
   const handleGenerateReport = async (e) => {
     e.preventDefault();
+    if (!exportAllowed) return;
     setReportStatus('generating');
     setReportError('');
     try {
-      let dataQualityFlags = [];
-      if (reportType === 'quality') {
-        const dqRes = await api.getDataQuality();
-        if (!dqRes.error) {
-          dataQualityFlags = dqRes.data || [];
-        }
-      }
-
+      const dataQualityFlags = reportType === 'quality' ? quality.data : [];
       const doc = buildPDF({
         reportType,
         selectedClient,
         profile: contextData?.profile,
         riskByClient,
         trendData,
-        mismatchDist: mismatchDistribution,
+        mismatchDist: totalRows > 0 ? mismatchDistribution : [],
         dataQualityFlags,
       });
       const clientLabel = selectedClient ? selectedClient.replace(/[^A-Z0-9]/gi, '_') : 'ALL';
@@ -464,7 +454,7 @@ export default function ReportsAnalytics() {
               <span className="material-symbols-outlined text-vermillion text-2xl mb-1">warning</span>
               <p className="text-xs font-semibold text-vermillion mb-1">Failed to load analytics</p>
               <p className="text-[11px] font-mono text-ink-70 mb-3 max-w-xs">{analyticsError}</p>
-              <button type="button" onClick={fetchAnalytics} className="bg-brass text-paper px-3 py-1.5 text-xs font-semibold hover:opacity-95">
+              <button type="button" onClick={() => fetchAnalytics()} className="bg-brass text-paper px-3 py-1.5 text-xs font-semibold hover:opacity-95">
                 Retry Query
               </button>
             </div>
@@ -519,7 +509,7 @@ export default function ReportsAnalytics() {
               <span className="material-symbols-outlined text-vermillion text-2xl mb-1">warning</span>
               <p className="text-xs font-semibold text-vermillion mb-1">Failed to load trend data</p>
               <p className="text-[11px] font-mono text-ink-70 mb-3 max-w-xs">{analyticsError}</p>
-              <button type="button" onClick={fetchAnalytics} className="bg-brass text-paper px-3 py-1.5 text-xs font-semibold hover:opacity-95">
+              <button type="button" onClick={() => fetchAnalytics()} className="bg-brass text-paper px-3 py-1.5 text-xs font-semibold hover:opacity-95">
                 Retry Query
               </button>
             </div>
@@ -595,6 +585,8 @@ export default function ReportsAnalytics() {
             <h2 className="section-header">Mismatch Distribution</h2>
             <p className="body-secondary mt-0.5">Structural distribution of all reconciled transaction records</p>
           </div>
+          {totalRows > 0 ? (
+            <>
           <div className="flex-1 flex items-center justify-center h-[200px] relative">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
@@ -619,6 +611,8 @@ export default function ReportsAnalytics() {
               </div>
             ))}
           </div>
+            </>
+          ) : <p>{contextData?.sourceError ? 'Mismatch distribution unavailable.' : 'No reconciliation data for the selected scope.'}</p>}
         </div>
       </div>
 
@@ -629,6 +623,8 @@ export default function ReportsAnalytics() {
             <h2 className="section-header">Compute Performance (Sync Latency)</h2>
             <p className="body-secondary mt-0.5 mb-2">Pandas CPU vs cuDF GPU processing times by dataset scale</p>
           </div>
+          {targetScale ? (
+            <>
           <div className="flex-1 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={benchmarkData} margin={{ top: 10, right: 10, left: -25, bottom: 0 }}>
@@ -642,9 +638,10 @@ export default function ReportsAnalytics() {
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="text-[10px] text-brass text-center font-mono font-bold mt-1">
-            ⚡ {speedup}× Speedup at 50,000 rows using GPU acceleration.
-          </div>
+              <p className="text-xs font-mono">{speedup}× CPU/GPU time ratio at {targetScale.scale}.</p>
+              {benchmarkData.some(row => row.unverified) && <p className="text-xs">Unverified provenance · benchmark_results.csv</p>}
+            </>
+          ) : <p>Benchmark unavailable.</p>}
         </div>
 
         {/* Audit Report Builder */}
@@ -665,7 +662,7 @@ export default function ReportsAnalytics() {
                 </div>
                 <div className="flex flex-col gap-1.5">
                   <label className="label-caps">Audit Scope</label>
-                  <select value={reportType} onChange={(e) => setReportType(e.target.value)}
+                  <select value={reportType} onChange={(e) => { setQuality(null); setReportType(e.target.value); setReportStatus(null); }}
                     className="bg-paper border border-ink border-opacity-35 px-3 py-2 text-xs text-ink focus:outline-none focus:border-brass">
                     <option value="summary">Summary Risk Report</option>
                     <option value="detailed">Detailed Mismatch Audit Log</option>
@@ -675,6 +672,11 @@ export default function ReportsAnalytics() {
                 </div>
               </div>
 
+              {reportType === 'quality' && !demo && !qualityReady && (
+                quality ? <p role="alert">Data quality unavailable. PDF export is disabled.</p> :
+                  <p role="status">Checking data quality availability…</p>
+              )}
+              {demo && <p>Exports are disabled for demo data.</p>}
               {/* Status feedback */}
               {reportStatus === 'success' && (
                 <div className="flex items-center gap-2 bg-paper border border-brass border-opacity-60 px-3 py-2 text-xs text-brass font-sans">
@@ -697,11 +699,11 @@ export default function ReportsAnalytics() {
 
               <div className="flex items-end gap-3 pt-1">
                 <button type="button"
-                  onClick={() => { setSelectedClient(''); setReportType('summary'); setReportStatus(null); }}
+                  onClick={() => { setSelectedClient(''); setReportType('summary'); setQuality(null); setReportStatus(null); }}
                   className="flex-1 border border-ink text-ink btn-outline-hover font-sans font-semibold text-xs py-2">
                   Reset
                 </button>
-                <button type="submit" disabled={reportStatus === 'generating'}
+                <button type="submit" disabled={!exportAllowed || reportStatus === 'generating'}
                   className="flex-1 bg-brass text-paper font-sans font-semibold text-xs py-2 border border-brass disabled:opacity-60 hover:opacity-95 flex items-center justify-center gap-1.5">
                   <span className="material-symbols-outlined text-sm">picture_as_pdf</span>
                   Generate PDF
@@ -710,7 +712,7 @@ export default function ReportsAnalytics() {
             </form>
           </div>
           <p className="text-[10px] text-ink-45 mt-4 border-t border-ink border-opacity-10 pt-3">
-            Exports a structured PDF report with ITC risk summary, filing period trend, and mismatch distribution table. All data sourced from live BigQuery reconciliation views.
+            Exports a structured PDF report with ITC risk summary, filing period trend, and mismatch distribution table. The report uses available reconciliation and data quality results for the selected scope.
           </p>
         </div>
       </div>

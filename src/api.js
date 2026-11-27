@@ -40,8 +40,10 @@ async function apiFetch(url) {
       const text = await res.text().catch(() => res.statusText);
       return { data: null, error: `API ${res.status}: ${text}` };
     }
-    const data = await res.json();
-    return { data, error: null };
+    const body = await res.json();
+    const source = body?.source === 'demo' ? 'demo' : null;
+    const data = source && Array.isArray(body.data) && !Object.hasOwn(body, 'total') ? body.data : body;
+    return { data, error: null, source };
   } catch (err) {
     console.error('[apiFetch error]', url, err);
     return { data: null, error: err.message || 'Network error' };
@@ -67,8 +69,10 @@ async function apiPost(url, body, isFormData = false) {
       } catch (e) {}
       return { data: null, error: errMsg };
     }
-    const data = await res.json();
-    return { data, error: null };
+    const body = await res.json();
+    const source = body?.source === 'demo' ? 'demo' : null;
+    const data = source && Array.isArray(body.data) && !Object.hasOwn(body, 'total') ? body.data : body;
+    return { data, error: null, source };
   } catch (err) {
     console.error('[apiPost error]', url, err);
     return { data: null, error: err.message || 'Network error' };
@@ -76,6 +80,7 @@ async function apiPost(url, body, isFormData = false) {
 }
 
 export const api = {
+  getHealth: () => apiFetch('/api/health'),
   getClients: () => apiFetch('/api/clients'),
 
   getReconciliation: (params = {}) => {

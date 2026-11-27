@@ -1,0 +1,41 @@
+import csv
+
+import pytest
+
+from pipeline.benchmark_summary import read_summary, write_summary
+
+
+def test_benchmark_keeps_measured_values_and_marks_legacy_provenance(tmp_path):
+    file = tmp_path / "benchmark_results.csv"
+    file.write_text("Scale,Backend,Time (s)\n500,pandas,8\n500,cudf,2\n", encoding="utf-8")
+    write_summary(file, 1000, 3.25, 4.125)
+    assert read_summary(file) == {
+        (500, "pandas"): (8, "unverified"),
+        (500, "cudf"): (2, "unverified"),
+        (1000, "pandas"): (3.25, "pipeline-run"),
+        (1000, "cudf"): (4.125, "pipeline-run"),
+    }
+    with file.open(encoding="utf-8") as handle:
+        assert next(csv.reader(handle)) == ["Scale", "Backend", "Time (s)", "Provenance"]
+
+
+def test_benchmark_rejects_missing_or_incomplete_source(tmp_path):
+    file = tmp_path / "benchmark_results.csv"
+    with pytest.raises(FileNotFoundError):
+        read_summary(file)
+    file.write_text("Scale,Backend,Time (s)\n500,pandas,8\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="CPU and GPU"):
+        read_summary(file)
+
+
+def test_benchmark_cli_sources_compile_and_share_summary_format():
+    from pathlib import Path
+
+    pipeline = Path(__file__).parent
+    runner = (pipeline / "benchmark_cpu_vs_gpu.py").read_text(encoding="utf-8")
+    charts = (pipeline / "generate_benchmark_charts.py").read_text(encoding="utf-8")
+    compile(runner, "benchmark_cpu_vs_gpu.py", "exec")
+    compile(charts, "generate_benchmark_charts.py", "exec")
+    assert "write_summary(output_path" in runner
+    assert "read_summary(csv_path)" in charts
+    assert "CANONICAL" not in charts

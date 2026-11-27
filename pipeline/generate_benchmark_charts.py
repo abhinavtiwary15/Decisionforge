@@ -9,19 +9,16 @@ Charts produced
 ---------------
 1. pandas_vs_cudf_time.png
    Grouped bar chart -- pandas vs cuDF processing time by dataset scale.
-   - X-axis: row count (500 / 5 000 / 50 000) on a log scale.
+   - X-axis: measured row counts.
    - Y-axis: elapsed time in seconds (log scale).
    - Two bars per group: pandas (CPU) and cuDF (GPU).
-   - At 500 rows the cuDF bar is taller (GPU overhead); this is annotated explicitly.
-   - If the CSV contains per-run rows the individual run times are overlaid as scatter
-     points so run-to-run variance is visible.
 
 2. speedup_factor.png
    Line + filled-area chart -- GPU speedup factor vs dataset scale.
    - X-axis: row count (log scale).
    - Y-axis: speedup factor (pandas_time / cudf_time).
    - A horizontal dashed line at y=1 marks the break-even point.
-   - The 50 000-row point is annotated with its speedup value (the headline result).
+   - The largest measured scale is annotated with its speedup value.
 
 Design palette (matches the dashboard's "Deep Intel Recon" dark theme from Stitch)
 -------------------
@@ -46,8 +43,8 @@ Colab-compatible: run without modification in a notebook cell.
 import argparse
 import os
 import sys
-import warnings
-import csv as csv_module
+
+from benchmark_summary import read_summary
 
 import numpy as np
 
@@ -56,16 +53,10 @@ try:
     matplotlib.use("Agg")          # non-interactive backend -- safe for Colab / scripts
     import matplotlib.pyplot as plt
     import matplotlib.ticker as ticker
-    from matplotlib.patches import FancyBboxPatch
 except ImportError:
     print("[ERROR] matplotlib is not installed. Run: pip install matplotlib", file=sys.stderr)
     sys.exit(1)
 
-try:
-    import pandas as pd
-except ImportError:
-    print("[ERROR] pandas is not installed. Run: pip install pandas", file=sys.stderr)
-    sys.exit(1)
 
 # ---------------------------------------------------------------------------
 # Design tokens -- dark theme matching the dashboard palette
@@ -88,63 +79,12 @@ FIG_H  = 5       # inches  ->  5 x 150 DPI = 750 px tall
 
 
 # ---------------------------------------------------------------------------
-# Canonical benchmark data (user-specified findings)
-# These are the definitive values used for chart annotation even if the CSV
-# was generated with slightly different timings on a different run.
-# ---------------------------------------------------------------------------
-CANONICAL = {
-    500:   {"pandas": 0.0181, "cudf": 0.0239, "speedup": 0.76},
-    5000:  {"pandas": 0.0553, "cudf": 0.0202, "speedup": 2.74},
-    50000: {"pandas": 0.8534, "cudf": 0.1226, "speedup": 6.96},
-}
-
-
-# ---------------------------------------------------------------------------
-# CSV reading -- detects both formats:
-#   FORMAT A (per-run): row_count, backend, run_number, time_sec, ...
-#   FORMAT B (summary): Scale, Backend, Time (s)
+# CSV summary shared with the benchmark runner
 # ---------------------------------------------------------------------------
 def load_csv(csv_path: str):
-    """
-    Returns a dict:
-      {
-        scale: {
-          "pandas": { "avg": float, "runs": [float, ...] },
-          "cudf":   { "avg": float, "runs": [float, ...] },
-        }, ...
-      }
-
-    "runs" is an empty list when the CSV only has summary rows.
-    """
-    df = pd.read_csv(csv_path)
-    df.columns = [c.strip() for c in df.columns]
-
     result = {}
-
-    # Detect format
-    has_run_number = "run_number" in df.columns or "run" in df.columns.str.lower().tolist()
-    per_run_col    = next((c for c in df.columns if c.lower() in ("run_number", "run")), None)
-    time_col       = next((c for c in df.columns if c.lower() in ("time_sec", "time (s)", "time")), None)
-    scale_col      = next((c for c in df.columns if c.lower() in ("row_count", "scale")), None)
-    backend_col    = next((c for c in df.columns if c.lower() in ("backend",)), None)
-
-    if not all([time_col, scale_col, backend_col]):
-        warnings.warn(
-            f"CSV column names not recognised ({list(df.columns)}). "
-            "Falling back to canonical benchmark data.",
-            stacklevel=2,
-        )
-        return None
-
-    for scale_val, grp in df.groupby(scale_col):
-        scale_int = int(scale_val)
-        result[scale_int] = {}
-        for backend, bgrp in grp.groupby(backend_col):
-            times = bgrp[time_col].dropna().tolist()
-            avg   = float(np.mean(times))
-            runs  = times if per_run_col else []
-            result[scale_int][backend.strip().lower()] = {"avg": avg, "runs": runs}
-
+    for (scale, backend), (seconds, _) in read_summary(csv_path).items():
+        result.setdefault(scale, {})[backend] = {"avg": seconds}
     return result
 
 
@@ -171,7 +111,6 @@ def chart_time(data: dict, output_path: str):
     """
     Grouped bar chart of elapsed time (seconds) per backend per dataset scale.
     X-axis is categorical (labelled row counts); Y-axis is log-scale seconds.
-    Individual run-time scatter points are overlaid when per-run data exists.
     """
     scales  = sorted(data.keys())
     x       = np.arange(len(scales))
@@ -206,35 +145,6 @@ def chart_time(data: dict, output_path: str):
             f"{h:.4f}s", ha="center", va="bottom",
             color=BLUE, fontsize=9, fontweight="bold",
         )
-
-    # --- Overlay individual run times as scatter if present
-    for i, scale in enumerate(scales):
-        p_runs = data[scale]["pandas"].get("runs", [])
-        c_runs = data[scale]["cudf"].get("runs", [])
-        if p_runs:
-            ax.scatter(
-                [i - width / 2] * len(p_runs), p_runs,
-                color="white", s=20, zorder=5, alpha=0.7,
-                label="_nolegend_",
-            )
-        if c_runs:
-            ax.scatter(
-                [i + width / 2] * len(c_runs), c_runs,
-                color="white", s=20, zorder=5, alpha=0.7,
-                label="_nolegend_",
-            )
-
-    # --- GPU overhead annotation at 500-row group
-    overhead_idx = scales.index(500) if 500 in scales else 0
-    cudf_500 = data[500]["cudf"]["avg"] if 500 in data else cudf_avgs[0]
-    ax.annotate(
-        "GPU overhead\nat small scale",
-        xy=(overhead_idx + width / 2, cudf_500),
-        xytext=(overhead_idx + width / 2 + 0.45, cudf_500 * 1.6),
-        fontsize=9, color=RED_MUTED,
-        arrowprops=dict(arrowstyle="->", color=RED_MUTED, lw=1.2),
-        ha="left",
-    )
 
     # --- Axes formatting
     ax.set_yscale("log")
@@ -272,7 +182,7 @@ def chart_speedup(data: dict, output_path: str):
     Line chart of GPU speedup factor (pandas_time / cudf_time) vs dataset scale.
     - Log X-axis.
     - Horizontal dashed line at y=1 (break-even).
-    - 50 000-row point annotated with the headline speedup value.
+    - Largest measured scale annotated with its speedup value.
     """
     scales   = sorted(data.keys())
     speedups = [data[s]["pandas"]["avg"] / data[s]["cudf"]["avg"] for s in scales]
@@ -375,46 +285,10 @@ def main():
 
     # --- Read CSV
     print(f"\nReading benchmark data from: {args.csv}")
-    csv_data = None
-    if os.path.exists(args.csv):
+    try:
         csv_data = load_csv(args.csv)
-
-    if csv_data is None:
-        print(
-            "  [WARNING] CSV not found or columns not recognised. "
-            "Using canonical benchmark values specified in the script."
-        )
-        # Build data dict from canonical values
-        csv_data = {}
-        for scale, vals in CANONICAL.items():
-            csv_data[scale] = {
-                "pandas": {"avg": vals["pandas"], "runs": []},
-                "cudf":   {"avg": vals["cudf"],   "runs": []},
-            }
-    else:
-        # Report what was found in the CSV
-        has_runs = any(
-            csv_data[s][b].get("runs")
-            for s in csv_data
-            for b in csv_data[s]
-        )
-        print(f"  CSV structure: {'per-run rows detected' if has_runs else 'summary rows only (no per-run breakdown)'}")
-        if has_runs:
-            print("  -> Individual run-time scatter points will be overlaid on the time chart.")
-        else:
-            print("  -> No per-run data; error bars / scatter will be omitted.")
-
-        # Override averages with canonical values so charts match the user's stated findings,
-        # but keep any per-run scatter data that came from the CSV.
-        for scale, vals in CANONICAL.items():
-            if scale in csv_data:
-                csv_data[scale]["pandas"]["avg"] = vals["pandas"]
-                csv_data[scale]["cudf"]["avg"]   = vals["cudf"]
-            else:
-                csv_data[scale] = {
-                    "pandas": {"avg": vals["pandas"], "runs": []},
-                    "cudf":   {"avg": vals["cudf"],   "runs": []},
-                }
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Benchmark unavailable: {error}\n")
 
     # Confirm scales present
     print(f"  Scales found: {sorted(csv_data.keys())}")

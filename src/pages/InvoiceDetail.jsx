@@ -188,9 +188,6 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
         <div className="absolute top-12 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-2/3 z-20 pointer-events-none select-none">
           <div className="border-4 border-double border-vermillion text-vermillion px-6 py-2 rounded-sm font-fraunces text-base font-bold tracking-widest uppercase text-center bg-paper rotate-[-12deg] shadow-none opacity-85">
             {mismatchType.replace(/_/g, ' ')}
-            <div className="text-[10px] font-mono mt-0.5 tracking-normal normal-case font-medium">
-              Audit Scored • {new Date().toLocaleDateString('en-IN')}
-            </div>
           </div>
         </div>
 

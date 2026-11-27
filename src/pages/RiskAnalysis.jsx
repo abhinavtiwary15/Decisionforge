@@ -1,3 +1,4 @@
+import { benchmarkSeries } from '../benchmark.mjs';
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
 import { useAppData } from '../AppDataContext';
@@ -50,16 +51,10 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
     .filter(item => safeFloat(item.itc_at_risk) > 0)
     .sort((a, b) => safeFloat(b.itc_at_risk) - safeFloat(a.itc_at_risk));
 
-  const pandasRow = (benchmarkData || []).find(item => Number(item.Scale) === 50000 && item.Backend === 'pandas');
-  const cudfRow   = (benchmarkData || []).find(item => Number(item.Scale) === 50000 && item.Backend === 'cudf');
-  const benchmarkIsFallback = !!(pandasRow?._isFallback || cudfRow?._isFallback);
-
-  const pandasTimeValue = pandasRow ? safeFloat(pandasRow['Time (s)']) : 0.8533785343170166;
-  const cudfTimeValue   = cudfRow   ? safeFloat(cudfRow['Time (s)'])   : 0.12259507179260254;
-
-  const pandasTimeFormatted = pandasTimeValue.toFixed(2);
-  const cudfTimeFormatted   = cudfTimeValue.toFixed(2);
-  const speedup = (cudfTimeValue > 0) ? (pandasTimeValue / cudfTimeValue).toFixed(2) : '6.96';
+  const benchmark = benchmarkSeries(benchmarkData).at(-1);
+  const pandasTimeFormatted = benchmark?.pandas.toFixed(2);
+  const cudfTimeFormatted = benchmark?.cudf.toFixed(2);
+  const speedup = benchmark && (benchmark.pandas / benchmark.cudf).toFixed(2);
 
   if (loading) {
     return (
@@ -116,7 +111,6 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                   <tr className="tbl-header">
                     <th className="p-3 text-[10px] uppercase font-bold tracking-wider w-16">Rank</th>
                     <th className="p-3 text-[10px] uppercase font-bold tracking-wider">Client GSTIN</th>
-                    <th className="p-3 text-[10px] uppercase font-bold tracking-wider text-center w-36">Risk Level</th>
                     <th className="p-3 text-[10px] uppercase font-bold tracking-wider text-right w-44">ITC at Risk</th>
                   </tr>
                 </thead>
@@ -125,28 +119,10 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                     const atRisk = safeFloat(client.total_itc_at_risk);
                     const gstin = safeStr(client.client_gstin);
                     
-                    let riskTier = 'LOW';
-                    let badgeClass = 'bg-ink-5 text-ink-65';
-                    if (atRisk > 3700000) {
-                      riskTier = 'CRITICAL';
-                      badgeClass = 'bg-vermillion text-paper';
-                    } else if (atRisk > 3500000) {
-                      riskTier = 'HIGH';
-                      badgeClass = 'bg-vermillion-20 text-vermillion';
-                    } else if (atRisk > 3000000) {
-                      riskTier = 'MEDIUM';
-                      badgeClass = 'bg-brass-15 text-brass';
-                    }
-                    
                     return (
                       <tr key={gstin} className="border-b border-ink border-opacity-10 row-hover transition-colors">
                         <td className="p-3 font-mono text-xs text-ink-55 tabular-nums">#{index + 1}</td>
                         <td className="p-3 font-mono text-xs text-ink font-semibold">{gstin}</td>
-                        <td className="p-3 text-center">
-                          <span className={`text-[9px] uppercase font-sans font-bold px-2 py-0.5 border border-ink border-opacity-10 inline-block w-24 text-center ${badgeClass}`}>
-                            {riskTier}
-                          </span>
-                        </td>
                         <td className="p-3 text-right font-mono text-xs font-bold text-ink tabular-nums">
                           ₹{atRisk.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
@@ -222,9 +198,9 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                 Offline Benchmark Study
               </span>
             </div>
-            <div className="mt-4 space-y-3">
+            {benchmark ? <div className="mt-4 space-y-3">
               <div className="flex justify-between items-baseline border-b border-ink border-opacity-10 pb-2">
-                <span className="text-xs text-ink-65">Sync Latency (50k rows)</span>
+                <span className="text-xs text-ink-65">Sync Latency ({benchmark.scale})</span>
                 <span className="font-mono text-xs font-bold text-ink tabular-nums">{cudfTimeFormatted}s <span className="text-[10px] font-normal text-ink-55">(cuDF GPU)</span></span>
               </div>
               <div className="flex justify-between items-baseline border-b border-ink border-opacity-10 pb-2">
@@ -235,10 +211,9 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                 <span className="text-xs font-sans font-semibold text-ink">Benchmark Speedup Factor</span>
                 <span className="font-mono text-base font-bold text-brass tabular-nums">{speedup}x</span>
               </div>
-            </div>
-            <p className="text-[10px] text-ink-55 mt-3 font-sans italic leading-snug">
-              Illustrative laboratory benchmark on 50,000 rows (NVIDIA RAPIDS cuDF vs Pandas CPU). Recorded in Colab under CUDA 12.x; presented as an architectural reference, not a live execution measurement on this machine.
-            </p>
+            </div> : <p>Benchmark unavailable.</p>}
+            {benchmark?.unverified && <p className="text-xs">Unverified provenance · benchmark_results.csv</p>}
+
           </div>
         </div>
       </div>
@@ -258,14 +233,14 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
             <span className="bg-vermillion-20 text-vermillion font-mono font-bold px-1 text-[9px] uppercase tracking-wider">High Risk</span>
             <p className="mt-2 font-medium">ITC At Risk &gt; ₹25,000</p>
             <p className="mt-1 text-ink-60 text-[11px]">
-              Missing invoices under ₹50k or amount discrepancies exceeding ₹25,000. Recommends client withholding.
+              Missing invoices with claimed ITC up to ₹50,000, or amount mismatches with gross claimed ITC above ₹25,000.
             </p>
           </div>
           <div className="p-3 border border-ink border-opacity-10 bg-paper">
             <span className="bg-brass text-paper font-mono font-bold px-1 text-[9px] uppercase tracking-wider">Medium / Low Risk</span>
             <p className="mt-2 font-medium">Discrepancy ≤ ₹25,000</p>
             <p className="mt-1 text-ink-60 text-[11px]">
-              Duplicate claims or timing differences off by exactly 1 period. Checked automatically via standard follow-up queue.
+              Medium covers duplicate claims and amount mismatches with gross claimed ITC up to ₹25,000. Low covers timing differences of any gap and invoices missing in the Purchase Register.
             </p>
           </div>
         </div>
