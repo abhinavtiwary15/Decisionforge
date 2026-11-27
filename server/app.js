@@ -2,15 +2,12 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
-const os = require('node:os');
-const { spawnSync } = require('child_process');
-const multer = require('multer');
-const crypto = require('crypto');
 const { getFallbackExplanation, getFallbackCommunication, generateCommunicationDraft } = require('../pipeline/aiService.js');
 
 const { demoMode, tagDemoResponses, unavailable, benchmark } = require('./data-source.js');
 
 const { createReadCache, demoIdentity, GSTIN, RISK_ORDER } = require('./read-contract.js');
+const { registerImportRoutes } = require('./import-routes');
 const viewContract = require('./view-contract.json');
 const columns = view => viewContract[view].join(', ');
 const ROOT = path.join(__dirname, '..');
@@ -250,7 +247,7 @@ function createApp() {
     }
   }
 
-  routes.get('/health', (req, res) => res.json({ status: 'ok' }));
+  routes.get('/health', (req, res) => res.json({ status: 'ok', imports_enabled: !process.env.VERCEL && !demoMode() }));
 
   // 1. GET /api/clients  (TTL: 120s — stable summary stats)
   routes.get('/clients', async (req, res) => {
@@ -617,270 +614,8 @@ function createApp() {
 
 
 
-  // ──────────────────────────────────────────────────────────────────────────────
-  // PURCHASE REGISTER INGESTION FLOW
-  // ──────────────────────────────────────────────────────────────────────────────
-  const UPLOAD_DIR = path.join(os.tmpdir(), 'decisionforge-pr-upload');
-
-  // Clean up stale files on startup
-  try {
-    const now = Date.now();
-    const files = fs.existsSync(UPLOAD_DIR) ? fs.readdirSync(UPLOAD_DIR) : [];
-    files.forEach(file => {
-      const filePath = path.join(UPLOAD_DIR, file);
-      const stats = fs.statSync(filePath);
-      if (now - stats.mtimeMs > 30 * 60 * 1000) {
-        fs.unlinkSync(filePath);
-      }
-    });
-  } catch (err) {
-    console.warn('Failed to clean up stale uploads on startup:', err.message);
-  }
-
-  // Configure multer storage
-  const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
-      fs.mkdir(UPLOAD_DIR, { recursive: true }, error => cb(error, UPLOAD_DIR));
-    },
-    filename: (req, file, cb) => {
-      const fileId = crypto.randomUUID();
-      const ext = path.extname(file.originalname);
-      cb(null, `${fileId}${ext}`);
-    }
-  });
-  const upload = multer({ storage });
-
-  // Session store for upload metadata (30-minute TTL)
-  const uploadSessions = new Map();
-
-  setInterval(() => {
-    const now = Date.now();
-    for (const [fileId, session] of uploadSessions.entries()) {
-      if (now - session.created_at > 30 * 60 * 1000) {
-        try {
-          if (fs.existsSync(session.path)) {
-            fs.unlinkSync(session.path);
-          }
-        } catch (err) {
-          console.warn(`Failed to clean up expired file ${session.path}:`, err.message);
-        }
-        uploadSessions.delete(fileId);
-      }
-    }
-  }, 5 * 60 * 1000).unref();
-
-  // Endpoint A: Upload file, detect columns and fetch mapping if any
-  routes.post('/purchase-register/upload', upload.single('file'), (req, res) => {
-    if (!req.file) {
-      return res.status(400).json({ error: 'No file uploaded.' });
-    }
-
-    const fileId = path.basename(req.file.filename, path.extname(req.file.filename));
-    const clientGstin = req.query.client_gstin || req.body.client_gstin;
-
-    if (!clientGstin) {
-      try { fs.unlinkSync(req.file.path); } catch (e) {}
-      return res.status(400).json({ error: 'Missing client_gstin parameter.' });
-    }
-
-    let columns;
-    const pythonPath = process.platform === 'win32' ? 'py' : 'python3';
-    const scriptPath = path.join(ROOT, 'pipeline', 'ingest_purchase_register.py');
-
-    let pythonWorked = false;
-    try {
-      const pyProcess = spawnSync(pythonPath, [scriptPath, '--detect-columns', req.file.path], {
-        timeout: 20000,
-        encoding: 'utf8',
-      });
-      if (pyProcess.status === 0 && pyProcess.stdout) {
-        const parsed = JSON.parse(pyProcess.stdout.toString().trim());
-        if (Array.isArray(parsed)) {
-          columns = parsed;
-          pythonWorked = true;
-        }
-      }
-    } catch (e) {
-      console.warn('[upload] Python detection attempt failed:', e.message);
-    }
-
-    if (!pythonWorked) {
-      try {
-        const { detectCsvHeaders } = require('../pipeline/parseFile.js');
-        columns = detectCsvHeaders(req.file.path);
-      } catch (err) {
-        try { fs.unlinkSync(req.file.path); } catch (e) {}
-        console.error('[upload] CSV detection error:', err.message);
-        return res.status(400).json({
-          error: "We couldn't read this file — please check it's a valid CSV export with headers."
-        });
-      }
-    }
-
-    if (!columns || !Array.isArray(columns) || columns.length === 0) {
-      try { fs.unlinkSync(req.file.path); } catch (e) {}
-      return res.status(400).json({ error: "We couldn't read any header columns from this file." });
-    }
-
-    let savedMapping = null;
-    let mappingValid = false;
-    const mappingsPath = path.join(dataDir, 'client_column_mappings.json');
-    if (fs.existsSync(mappingsPath)) {
-      try {
-        const allMappings = JSON.parse(fs.readFileSync(mappingsPath, 'utf8'));
-        if (allMappings[clientGstin]) {
-          savedMapping = allMappings[clientGstin].mapping;
-          const savedFingerprint = allMappings[clientGstin].columns_fingerprint || [];
-          const currentFingerprint = [...columns].sort();
-          const fingerprintMatch = JSON.stringify(savedFingerprint.sort()) === JSON.stringify(currentFingerprint);
-          mappingValid = !!fingerprintMatch;
-        }
-      } catch (err) {
-        console.warn('Failed to read client column mappings:', err.message);
-      }
-    }
-
-    uploadSessions.set(fileId, {
-      path: req.file.path,
-      created_at: Date.now(),
-      columns: columns
-    });
-
-    return res.json({
-      file_id: fileId,
-      columns: columns,
-      savedMapping: savedMapping,
-      mappingValid: mappingValid
-    });
-  });
-
-  // Endpoint B: Save mapping config for a client
-  routes.post('/purchase-register/save-mapping', async (req, res) => {
-    const { client_gstin, mapping, columns_fingerprint } = req.body;
-    if (!client_gstin || !mapping || !columns_fingerprint) {
-      return res.status(400).json({ error: 'Missing required parameters: client_gstin, mapping, or columns_fingerprint.' });
-    }
-
-    const saved_at = new Date().toISOString();
-    const mapping_json = JSON.stringify(mapping);
-    const columns_fingerprint_json = JSON.stringify(columns_fingerprint);
-
-    const bq = getBigQueryClient();
-    if (bq) {
-      try {
-        await bq.query({
-          query: `DELETE FROM ${tableName('client_column_mappings')} WHERE client_gstin = @client_gstin`,
-          params: { client_gstin }
-        });
-        await bq.query({
-          query: `INSERT INTO ${tableName('client_column_mappings')} (client_gstin, mapping_json, columns_fingerprint_json, saved_at) VALUES (@client_gstin, @mapping_json, @columns_fingerprint_json, @saved_at)`,
-          params: { client_gstin, mapping_json, columns_fingerprint_json, saved_at }
-        });
-        console.log(`[client_column_mappings] BQ mapping saved for ${client_gstin}`);
-        clearCache();
-        return res.json({ success: true });
-      } catch (err) {
-        console.warn('[client_column_mappings] BQ save failed:', err.message);
-      }
-    }
-
-    if (process.env.VERCEL) {
-      return res.status(403).json({ error: 'Mapping storage is unavailable in this Vercel environment.' });
-    }
-
-    const mappingsPath = path.join(dataDir, 'client_column_mappings.json');
-    let allMappings = {};
-    if (fs.existsSync(mappingsPath)) {
-      try {
-        allMappings = JSON.parse(fs.readFileSync(mappingsPath, 'utf8'));
-      } catch (err) {
-        console.warn('Failed to parse existing mappings:', err.message);
-      }
-    }
-
-    allMappings[client_gstin] = {
-      mapping: mapping,
-      columns_fingerprint: columns_fingerprint,
-      saved_at
-    };
-
-    try {
-      fs.mkdirSync(dataDir, { recursive: true });
-      fs.writeFileSync(mappingsPath, JSON.stringify(allMappings, null, 2), 'utf8');
-      clearCache();
-      return res.json({ success: true });
-    } catch (err) {
-      return res.status(500).json({ error: 'Failed to save mapping: ' + err.message });
-    }
-  });
-
-  // Endpoint C: Run ingestion using mapping
-  routes.post('/purchase-register/ingest', (req, res) => {
-    const { file_id, mapping } = req.body;
-    if (!file_id || !mapping) {
-      return res.status(400).json({ error: 'Missing file_id or mapping.' });
-    }
-
-    const session = uploadSessions.get(file_id);
-    if (!session) {
-      return res.status(404).json({ error: 'Upload session not found. Please re-upload your file.' });
-    }
-
-    const filePath = session.path;
-    if (!fs.existsSync(filePath)) {
-      uploadSessions.delete(file_id);
-      return res.status(404).json({ error: 'Uploaded file no longer exists. Please re-upload.' });
-    }
-
-    let result;
-    const pythonPath = process.platform === 'win32' ? 'py' : 'python3';
-    const scriptPath = path.join(ROOT, 'pipeline', 'ingest_purchase_register.py');
-
-    let pythonWorked = false;
-    try {
-      const pyProcess = spawnSync(pythonPath, [
-        scriptPath,
-        '--ingest',
-        filePath,
-        '--mapping',
-        JSON.stringify(mapping)
-      ], { timeout: 20000, encoding: 'utf8' });
-
-      if (pyProcess.status === 0 && pyProcess.stdout) {
-        const parsed = JSON.parse(pyProcess.stdout.toString().trim());
-        if (parsed && !parsed.error) {
-          result = parsed;
-          pythonWorked = true;
-        }
-      }
-    } catch (e) {
-      console.warn('[ingest] Python ingestion attempt failed:', e.message);
-    }
-
-    if (!pythonWorked) {
-      try {
-        const { ingestPurchaseRegisterJs } = require('../pipeline/parseFile.js');
-        result = ingestPurchaseRegisterJs(filePath, mapping);
-      } catch (err) {
-        console.error('[ingest] JS ingestion error:', err.message);
-        try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch (e) {}
-        uploadSessions.delete(file_id);
-        return res.status(400).json({ error: "We couldn't process this file — please check that the mapped columns exist and contain valid data." });
-      }
-    }
-
-    try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch (e) {}
-    uploadSessions.delete(file_id);
-
-    if (!result || result.error) {
-      return res.status(400).json({ error: result?.error || 'Failed to process file records.' });
-    }
-
-    // Clear reconciliation & analytics caches after data ingestion
-    clearCache();
-
-    return res.json(result);
-  });
+  registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
+    process.env.DECISIONFORGE_TENANT || 'local');
 
   app.use('/api', routes);
   app.use(routes);

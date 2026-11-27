@@ -130,12 +130,15 @@ python pipeline/test_edge_cases.py
 ```
 *(All 20 assertions verify system integrity).*
 
-### 2. Purchase Register API Integration Test
-Validate the 7-step purchase register workflow against the live backend server:
+### 2. Local import integration
+
+Run staged upload, mapping, commit, restart recovery and reconciliation checks against disposable loopback fixtures:
+
 ```bash
 python pipeline/test_pr_integration.py
 ```
-Tests session creation, schema mapping detection, persistence, ingestion, duplicate handling, and stale mapping invalidation.
+
+Local imports use SQLite and run asynchronously with Node.js 24 and Python. See [Phase 3 decisions](docs/DECISIONS.md#phase-3--local-imports) for storage, deployment limits and supported formats.
 
 ### 3. GSTIN Injection & Structural Validation Test
 Validate SQL injection prevention, shell command injection sanitization, and structural validation:

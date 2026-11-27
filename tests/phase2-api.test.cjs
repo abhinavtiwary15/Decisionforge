@@ -38,7 +38,8 @@ async function withEntry(entry, dataDir, action) {
   process.env.BIGQUERY_CREDENTIALS = '{}';
   process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
   process.env.BIGQUERY_DATASET = 'phase2_staging';
-  process.env.VERCEL = '1';
+  delete process.env.VERCEL;
+  process.env.DECISIONFORGE_IMPORT_DIR = dataDir;
   process.env.DECISIONFORGE_DATA_DIR = dataDir;
   delete require.cache[require.resolve(entry)];
   const app = require(entry);
@@ -94,16 +95,22 @@ async function contract(request) {
   await check('/api/clients', 200, json({ client_gstin: client, client_name: 'Fixture' }), 'POST /clients');
   await check('/api/purchase-register/save-mapping', 400, json({}), 'POST /save-mapping invalid');
   const mapping = { invoice_number: 'Invoice', vendor_gstin: 'GSTIN', taxable_value: 'Taxable' };
-  await check('/api/purchase-register/save-mapping', 200,
-    json({ client_gstin: client, mapping, columns_fingerprint: Object.values(mapping).sort() }), 'POST /save-mapping');
   await check('/api/purchase-register/upload', 400, json({}), 'POST /upload invalid');
   const form = new FormData();
-  form.append('file', new Blob(['Invoice,GSTIN,Taxable\nPHASE2-1,' + vendor + ',1000']), 'fixture.csv');
-  const upload = await check('/api/purchase-register/upload?client_gstin=' + client, 200, { method: 'POST', body: form }, 'POST /upload');
+  form.append('file', new Blob(['Invoice,GSTIN,Taxable\nPHASE2-1,' + vendor + ',1000'], { type: 'text/csv' }), 'fixture.csv');
+  const upload = await check('/api/purchase-register/upload?client_gstin=' + client, 201, { method: 'POST', body: form }, 'POST /upload');
+  const scope = { client_gstin: client, import_id: upload.import_id, mapping };
+  await check('/api/purchase-register/save-mapping', 200, json(scope), 'POST /save-mapping');
   await check('/api/purchase-register/ingest', 400, json({}), 'POST /ingest invalid');
-  await check('/api/purchase-register/ingest', 404, json({ file_id: 'missing', mapping }), 'POST /ingest missing');
-  const ingested = await check('/api/purchase-register/ingest', 200, json({ file_id: upload.file_id, mapping }), 'POST /ingest');
+  await check('/api/purchase-register/ingest', 404,
+    json({ ...scope, import_id: '00000000-0000-0000-0000-000000000000' }), 'POST /ingest missing');
+  const ingested = await check('/api/purchase-register/ingest', 202, json(scope), 'POST /ingest');
   assert.equal(ingested.summary.clean, 1);
+  await check('/api/imports/' + upload.import_id + '?client_gstin=' + client, 200, undefined, 'GET /imports/:id');
+  await check('/api/imports/' + upload.import_id + '/results?client_gstin=' + client, 409, undefined, 'GET /imports/:id/results');
+  const gstr2b = new FormData();
+  gstr2b.append('file', new Blob([JSON.stringify({ gstin: client, b2b: [] })], { type: 'application/json' }), 'statement.json');
+  await check('/api/gstr2b/upload?client_gstin=' + client, 201, { method: 'POST', body: gstr2b }, 'POST /gstr2b/upload');
   return result;
 }
 
@@ -135,7 +142,7 @@ test('L01 A02 shared entry route contract and distinct invoice details and draft
   mockBigQuery(t);
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'decisionforge-parity-'));
   const local = await withEntry('../server.js', dataDir, contract);
-  const hosted = await withEntry('../api/index.js', dataDir, contract);
+  const hosted = await withEntry('../api/index.js', await fs.mkdtemp(path.join(os.tmpdir(), 'decisionforge-parity-api-')), contract);
   assert.deepEqual(local, hosted);
   console.log('Parity:', Object.entries(local).map(([name, value]) => name + '=' + value.status).join(' | '));
   console.log('Same invoice and vendor by reconciliation ID:', first.client_gstin, first.pr_total_itc_claimed, second.client_gstin, second.pr_total_itc_claimed);

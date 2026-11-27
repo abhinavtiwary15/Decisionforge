@@ -29,3 +29,6 @@ __pycache__/
 scratch/
 
 .env*
+
+# Local import database (contains client financial data)
+data/local-imports/

@@ -69,10 +69,7 @@ async function apiPost(url, body, isFormData = false) {
       } catch (e) {}
       return { data: null, error: errMsg };
     }
-    const body = await res.json();
-    const source = body?.source === 'demo' ? 'demo' : null;
-    const data = source && Array.isArray(body.data) && !Object.hasOwn(body, 'total') ? body.data : body;
-    return { data, error: null, source };
+    return { data: await res.json(), error: null };
   } catch (err) {
     console.error('[apiPost error]', url, err);
     return { data: null, error: err.message || 'Network error' };
@@ -105,14 +102,20 @@ export const api = {
   getCommunicationDraft: (reconciliationId, draft_type, lang = 'en') =>
     apiFetch(`/api/communication/draft?reconciliation_id=${encodeURIComponent(reconciliationId)}&draft_type=${encodeURIComponent(draft_type)}&lang=${encodeURIComponent(lang)}`),
 
-  uploadPRFile: (formData, clientGstin) => 
-    apiPost(`/api/purchase-register/upload?client_gstin=${encodeURIComponent(clientGstin)}`, formData, true),
+  stageImport: (kind, clientGstin, form) =>
+    apiPost(`/api/${kind === 'gstr2b' ? 'gstr2b' : 'purchase-register'}/upload?client_gstin=${encodeURIComponent(clientGstin)}`, form, true),
 
-  savePRMapping: (client_gstin, mapping, columns_fingerprint) =>
-    apiPost('/api/purchase-register/save-mapping', { client_gstin, mapping, columns_fingerprint }),
+  savePRMapping: (client_gstin, import_id, mapping) =>
+    apiPost('/api/purchase-register/save-mapping', { client_gstin, import_id, mapping }),
 
-  ingestPR: (file_id, mapping) =>
-    apiPost('/api/purchase-register/ingest', { file_id, mapping }),
+  commitImport: (client_gstin, import_id, mapping) =>
+    apiPost('/api/purchase-register/ingest', { client_gstin, import_id, mapping }),
+
+  getImport: (clientGstin, id) =>
+    apiFetch(`/api/imports/${encodeURIComponent(id)}?client_gstin=${encodeURIComponent(clientGstin)}`),
+
+  getImportResults: (clientGstin, id, offset = 0) =>
+    apiFetch(`/api/imports/${encodeURIComponent(id)}/results?client_gstin=${encodeURIComponent(clientGstin)}&offset=${offset}`),
 
   addClient: (client_gstin, client_name) =>
     apiPost('/api/clients', { client_gstin, client_name }),
