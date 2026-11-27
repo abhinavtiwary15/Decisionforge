@@ -247,16 +247,12 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
             RECONCILIATION DISCREPANCY ANALYSIS
             <span className="ml-auto flex items-center gap-1 text-[9px] font-sans font-normal rounded-full ink-chip">
               <span className="material-symbols-outlined text-[10px]">auto_awesome</span>
-              AI-grounded analysis
+              {currentCase.explanation_source === 'gemini' ? 'Gemini' : currentCase.explanation_source === 'template' ? 'Rule-based template' : 'Source unavailable'}
             </span>
           </p>
           <p className="text-xs text-ink mt-2 leading-relaxed font-sans">{explanationTxt}</p>
           <p className="text-[10px] text-ink-65 mt-2 font-sans italic">
-            Recommended Action: Verify physical invoice documents and contact the vendor's billing division
-            to check why this transaction was not reported in their GSTR-1 for the corresponding period.
-          </p>
-          <p className="text-[9px] text-ink-35 mt-1.5 font-sans">
-            Rule-based reconciliation explanation.
+            {currentCase.recommended_action}
           </p>
         </div>
 

@@ -10,6 +10,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
   const [draftType, setDraftType] = useState(null); // 'vendor' or 'client'
   const [lang, setLang] = useState('en');          // 'en' or 'hi'
   const [draftText, setDraftText] = useState('');
+  const [draftProvenance, setDraftProvenance] = useState(null);
+  const draftRequest = useRef(0);
   const [draftLoading, setDraftLoading] = useState(false);
   const [draftError, setDraftError] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -19,6 +21,9 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
 
   const fetchDraft = async (type, language) => {
     if (!type) return;
+    const request = ++draftRequest.current;
+    setDraftProvenance(null);
+    setDraftText('');
     setDraftLoading(true);
     setDraftError(null);
 
@@ -26,17 +31,19 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
 
     try {
       const { data, error: err } = await api.getCommunicationDraft(reconciliationId, type, language);
+      if (request !== draftRequest.current) return;
       if (err) {
         setDraftError(safeStr(err));
       } else if (data && data.draft) {
         setDraftText(typeof data.draft === 'string' ? data.draft : safeStr(data.draft));
+        setDraftProvenance(data.provenance || { source: data.source });
       } else {
         setDraftError('Failed to retrieve draft content from server.');
       }
     } catch (err) {
-      setDraftError(safeStr(err?.message || 'Network error occurred while fetching draft.'));
+      if (request === draftRequest.current) setDraftError(safeStr(err?.message || 'Network error occurred while fetching draft.'));
     } finally {
-      setDraftLoading(false);
+      if (request === draftRequest.current) setDraftLoading(false);
     }
   };
 
@@ -59,8 +66,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
   };
 
   /**
-   * Triggered by action-panel buttons ("Draft Non-Compliance Notice",
-   * "Escalate to Client Relationship Team"). Selects the draft type and
+   * Triggered by the action-panel draft buttons.
+   * Selects the draft type and
    * smoothly scrolls the Communication Drafting Center into view so the
    * user can see the generated draft without manually scrolling.
    */
@@ -82,6 +89,14 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
   }, [defaultDraftType, loading, detail]);
 
   useEffect(() => {
+    let active = true;
+    draftRequest.current++;
+    setDraftText('');
+    setDraftProvenance(null);
+    setDraftType(null);
+    setDraftLoading(false);
+    setDraftError(null);
+    setDetail(null);
     async function fetchDetail() {
       if (!selectedInvoice?.reconciliation_id) {
         setDetail(null);
@@ -93,6 +108,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
       setError(null);
 
       const { data, error: err } = await api.getReconciliationDetail(selectedInvoice.reconciliation_id);
+      if (!active) return;
       if (err) {
         setError(err);
       } else {
@@ -101,6 +117,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
       setLoading(false);
     }
     fetchDetail();
+    return () => { active = false; draftRequest.current++; };
   }, [selectedInvoice]);
 
   if (loading) {
@@ -148,6 +165,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
   const filingPeriod     = safeStr(detail.filing_period) || 'N/A';
   const prInvoiceDate    = safeStr(detail.pr_invoice_date) || safeStr(detail.invoice_date) || '';
   const explanation      = safeStr(detail.explanation);
+  const followUp = ['MISSING_IN_2B', 'AMOUNT_MISMATCH', 'TIMING_DIFFERENCE'].includes(detail.mismatch_type);
 
   const taxableDiff = Math.abs(prTaxableValue - bTaxableValue);
   const isTaxableMismatch = taxableDiff > 100 && detail.pr_taxable_value !== null && detail.b_taxable_value !== null;
@@ -319,7 +337,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
               <span className="font-semibold">Discrepancy Explanation:</span>
               <span className="flex items-center gap-1 text-[9px] font-normal rounded-full ink-chip">
                 <span className="material-symbols-outlined text-[10px]">auto_awesome</span>
-                AI-grounded
+                {detail.explanation_source === 'gemini' ? 'Gemini' : detail.explanation_source === 'template' ? 'Rule-based template' : 'Source unavailable'}
               </span>
             </div>
             <span className="leading-relaxed">{explanation}</span>
@@ -333,11 +351,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
           <div className="flex gap-2 border-t border-ink border-opacity-10 pt-2 mt-2">
             <span className="font-semibold">Discrepancy Resolution Protocol:</span>
             <span className="italic">
-              {isMissingIn2B && "Generate automated non-compliance email notifying the vendor of missing portal filings, requesting immediate GSTR-1 amendment."}
-              {isTaxMismatch && "Issue debit note or demand ledger reconciliation correction to vendor for amount differences exceeding the standard Rs.100 tolerance."}
-              {mismatchType === 'TIMING_DIFFERENCE' && "Defer claiming ITC to next month corresponding to GSTR-2B filing period; verify that the supplier has paid appropriate tax."}
-              {mismatchType === 'DUPLICATE_CLAIM' && "Flag invoice for removal or reversal in next GST return filing; duplicate claim detected."}
-              {mismatchType === 'CLEAN_MATCH' && "No correction needed. Clean match, verified for claims."}
+              {detail.recommended_action}
             </span>
           </div>
         </div>
@@ -348,11 +362,9 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
             className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans font-semibold text-xs px-4 py-2">
             Escalate to Client Relationship Team
           </button>
-          {/* Triggers the "Draft Vendor Follow-Up" in the CDC below — a vendor
-              non-compliance notice IS a vendor follow-up draft. */}
           <button type="button" onClick={() => handleQuickDraft('vendor')}
             className="bg-brass text-paper hover:opacity-95 font-sans font-semibold text-xs px-4 py-2 border border-brass">
-            Draft Non-Compliance Notice
+            {followUp ? 'Draft Vendor Follow-Up' : 'Draft Internal Review'}
           </button>
         </div>
       </div>
@@ -374,7 +386,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
                 : 'border-ink border-opacity-35 text-ink btn-outline-hover'
             }`}
           >
-            Draft Vendor Follow-Up
+            {followUp ? 'Draft Vendor Follow-Up' : 'Draft Internal Review'}
           </button>
           <button
             type="button"
@@ -436,7 +448,10 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
                 <div className="flex justify-between items-center">
                   <span className="flex items-center gap-1.5 text-[10px] text-ink-50 font-sans">
                     <span className="material-symbols-outlined text-[12px] text-brass">auto_awesome</span>
-                    AI-generated grounded draft — Editable
+                    {draftProvenance?.source === 'gemini' ? 'Gemini' :
+                      draftProvenance?.source === 'template' ? 'Rule-based template' : 'Source unavailable'}
+                    {draftProvenance?.audience === 'internal' && ' · Internal review'}
+                    {' · Editable'}
                   </span>
                   <button
                     type="button"

@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
-const { getFallbackExplanation, getFallbackCommunication, generateCommunicationDraft } = require('../pipeline/aiService.js');
+const { buildContent, createAiService } = require('../pipeline/aiService.js');
 
 const { demoMode, tagDemoResponses, unavailable, benchmark } = require('./data-source.js');
 
@@ -33,17 +33,16 @@ function createApp() {
   routes.use(cache.middleware);
   const clearCache = cache.clear;
   let activeDrafts = 0;
+  const ai = createAiService();
 
   function readQuery(client, options) {
     return client.query({ maximumBytesBilled: '1073741824', jobTimeoutMs: 15000, ...options });
   }
 
   function withExplanation(row) {
-    return { ...row, explanation: getFallbackExplanation({
-      ...row,
-      purchase_register_amount: row.pr_total_itc_claimed,
-      gstr2b_amount: row.b_itc_available,
-    }) };
+    const content = buildContent(row, 'explanation', 'en');
+    return { ...row, explanation: content.template.text, explanation_source: content.template.source,
+      recommended_action: content.next_step };
   }
 
   let bigqueryClientInstance = null;
@@ -392,7 +391,7 @@ function createApp() {
       if (!row) return res.status(404).json({ error: 'Reconciliation record not found.' });
       return res.json(withExplanation(row));
     } catch (err) {
-      console.warn('[reconciliation/detail] Read failed:', err.message);
+      console.warn('[reconciliation/detail] Record lookup failed.');
       return unavailable(res);
     }
   });
@@ -403,23 +402,22 @@ function createApp() {
     try {
       row = await findInvoice(reconciliation_id);
     } catch (err) {
-      console.warn('[communication/draft] Read failed:', err.message);
+      console.warn('[communication/draft] Record lookup failed.');
       return unavailable(res);
     }
     if (!row) return res.status(404).json({ error: 'Reconciliation record not found.' });
-    const record = {
-      ...row,
-      match_id: reconciliation_id,
-      purchase_register_amount: row.pr_total_itc_claimed,
-      gstr2b_amount: row.b_itc_available,
-    };
-    if (demoMode()) return res.json({ draft: getFallbackCommunication(record, draft_type, lang) });
+    const content = buildContent(row, draft_type, lang);
+    const respond = result => res.json({
+      draft: result.text, source: result.source,
+      provenance: { source: result.source, audience: content.audience },
+    });
+    if (demoMode() || content.audience === 'internal') return respond(content.template);
     if (activeDrafts >= 4) {
       return res.status(429).json({ error: 'Draft generation is busy. Try again shortly.', code: 'DRAFT_BUSY' });
     }
     activeDrafts++;
     try {
-      return res.json({ draft: await generateCommunicationDraft(record, draft_type, lang) });
+      return respond(await ai.generate(row, draft_type, lang));
     } finally {
       activeDrafts--;
     }

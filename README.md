@@ -11,7 +11,7 @@ DecisionForge is a premium, high-performance web portal designed for Chartered A
 - **Database/Data Pipe**: Google BigQuery tables and custom SQL views (`decisionforge-501312.gst_notices`).
 - **Reconciliation Engine**: Python `risk_scorer.py` (canonical classifier) mirrored in BigQuery SQL views.
 - **Caching Layer**: Server-side TTL caching (120s for BigQuery queries, 300s for static CSV data) to optimize API performance.
-- **AI / LLM Integration**: Google Gemini via `@google/genai` with strict numeric grounding verification (`validateNumericGrounding`).
+- **AI / LLM Integration**: Gemini REST drafts with structured placeholders, server-side fact substitution, and labeled templates.
 
 ---
 
@@ -50,11 +50,11 @@ Create a `.env.local` file in the project root to configure local credentials:
 ```env
 BIGQUERY_PROJECT_ID=decisionforge-501312
 BIGQUERY_DATASET=gst_notices
-GEMINI_API_KEY=AIzaSy...
+GEMINI_API_KEY=your_gemini_api_key
 ```
 > **Security Notice**: 
 > - Never commit `.env` or `.env.local` to git version control (already in `.gitignore`).
-> - The Gemini API key must be a valid Google AI Studio key (starts with `AIzaSy...`). Service-account OAuth tokens (starting with `AQ.`) will be rejected by the Gemini API endpoint.
+> - Use a Gemini API key issued by Google AI Studio. The backend sends it in the `x-goog-api-key` header. OAuth access tokens are a different credential type.
 > - If any key is exposed or invalidated, rotate it immediately in Google AI Studio or GCP Secret Manager.
 
 ---

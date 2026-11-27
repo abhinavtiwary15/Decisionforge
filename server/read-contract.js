@@ -92,6 +92,12 @@ function createReadCache(demoMode) {
         return res.status(400).json({ error: error.message, code: 'INVALID_QUERY' });
       }
 
+      // These endpoints must verify the current row before checking rendered text.
+      if (route === '/reconciliation/detail' || route === '/communication/draft') {
+        res.set('Cache-Control', 'no-store');
+        return next();
+      }
+
       // Only validated inputs influence the cache. Use a digest so exposed
       // diagnostics and retained keys do not contain identifiers or search text.
       const key = crypto.createHash('sha256').update(JSON.stringify([demoMode(), route, req.inputs])).digest('hex');

@@ -45,7 +45,7 @@ async function apiFetch(url) {
     const data = source && Array.isArray(body.data) && !Object.hasOwn(body, 'total') ? body.data : body;
     return { data, error: null, source };
   } catch (err) {
-    console.error('[apiFetch error]', url, err);
+    console.error('[apiFetch] Request failed.');
     return { data: null, error: err.message || 'Network error' };
   }
 }
