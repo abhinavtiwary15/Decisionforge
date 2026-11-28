@@ -2,11 +2,13 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
-const { buildContent, createAiService } = require('../pipeline/aiService.js');
+const { buildContent, createAiService, geminiConfigured } = require('../pipeline/aiService.js');
 
 const { demoMode, tagDemoResponses, unavailable, benchmark } = require('./data-source.js');
 
 const { createReadCache, demoIdentity, GSTIN, RISK_ORDER } = require('./read-contract.js');
+const { createAccess, forbidden } = require('./access');
+const { registerReviewRoutes } = require('./reviews');
 const { registerImportRoutes } = require('./import-routes');
 const viewContract = require('./view-contract.json');
 const columns = view => viewContract[view].join(', ');
@@ -26,8 +28,13 @@ function createApp() {
   const dataDir = process.env.DECISIONFORGE_DATA_DIR || path.join(ROOT, 'data');
 
   app.use(tagDemoResponses);
-  app.use(cors());
-  app.use(express.json());
+  app.use(cors({ origin: process.env.CORS_ORIGIN || false }));
+  routes.use(createAccess());
+  routes.use(express.json({ limit: '16kb' }));
+  const scope = 'client_gstin IN UNNEST(@authorized_clients)';
+  const paramsFor = (req, extra = {}) => ({ authorized_clients: req.auth.clients, ...extra });
+  const fixtures = (req, rows) => rows.filter(row => req.auth.clients.includes(row.client_gstin) &&
+    (!req.inputs?.client_gstin || row.client_gstin === req.inputs.client_gstin));
 
   const cache = createReadCache(demoMode);
   routes.use(cache.middleware);
@@ -61,7 +68,7 @@ function createApp() {
       bigqueryClientInstance = new BigQuery(options);
       return bigqueryClientInstance;
     } catch (err) {
-      console.warn('BigQuery init failed:', err.message);
+      console.warn('BigQuery init failed:');
       return null;
     }
   }
@@ -174,26 +181,27 @@ function createApp() {
         return (rows || []).filter(r => !isTestGstin(r.client_gstin));
       }
     } catch (err) {
-      console.warn('Failed to read client_registry.json:', err.message);
+      console.warn('Failed to read client_registry.json:');
     }
     return [];
   }
 
-  async function getRegisteredClients() {
+  async function getRegisteredClients(req) {
     let bqRows = [];
     const bq = getBigQueryClient();
     if (bq) {
       try {
         const [rows] = await readQuery(bq, {
-          query: `SELECT client_gstin, client_name, createdAt FROM ${tableName('client_registry')}`
+          query: `SELECT client_gstin, client_name, createdAt FROM ${tableName('client_registry')} WHERE ${scope}`,
+          params: paramsFor(req)
         });
-        bqRows = rows || [];
+        bqRows = fixtures(req, rows || []);
       } catch (err) {
-        console.warn('[client_registry] BQ read failed:', err.message);
+        console.warn('[client_registry] BQ read failed:');
       }
     }
 
-    const localRows = getRegisteredClientsLocal();
+    const localRows = getRegisteredClientsLocal().filter(row => req.auth.clients.includes(row.client_gstin));
     const existingGstins = new Set(bqRows.map(c => c.client_gstin));
     const merged = [...bqRows];
     localRows.forEach(l => {
@@ -206,32 +214,8 @@ function createApp() {
   }
 
   async function saveRegisteredClient(newEntry) {
-    let bqErr = null;
-    const bq = getBigQueryClient();
-    if (bq) {
-      try {
-        const bqPromise = bq.query({
-          query: `INSERT INTO ${tableName('client_registry')} (client_gstin, client_name, createdAt) VALUES (@client_gstin, @client_name, @createdAt)`,
-          params: {
-            client_gstin: newEntry.client_gstin,
-            client_name: newEntry.client_name || newEntry.client_gstin,
-            createdAt: newEntry.createdAt || new Date().toISOString()
-          }
-        });
-        const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('BQ write timeout')), 2000));
-        await Promise.race([bqPromise, timeoutPromise]);
-        console.log(`[client_registry] BQ row inserted for GSTIN: ${newEntry.client_gstin}`);
-        return { success: true };
-      } catch (err) {
-        console.warn('[client_registry] BQ insert skipped/failed:', err.message);
-        bqErr = err.message;
-      }
-    }
-
-    // If running ON Vercel (process.env.VERCEL is set) AND BigQuery write failed,
-    // do NOT pretend local file write succeeded since Vercel's filesystem is ephemeral.
-    if (process.env.VERCEL) {
-      throw new Error('Client onboarding is unavailable in this Vercel environment — BigQuery DML writes require GCP billing to be enabled.');
+    if (process.env.VERCEL || demoMode()) {
+      throw new Error('Client onboarding is unavailable in this deployment.');
     }
 
     try {
@@ -242,25 +226,29 @@ function createApp() {
       fs.writeFileSync(CLIENT_REGISTRY_FILE, JSON.stringify(registered, null, 2), 'utf8');
       return { success: true };
     } catch (err) {
-      throw new Error('Failed to save client locally: ' + err.message);
+      throw new Error('Failed to save client locally.', { cause: err });
     }
   }
+
+  routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, imports_enabled:
+    !process.env.VERCEL && !demoMode() && req.auth.tenant === (process.env.DECISIONFORGE_TENANT || 'local') }));
 
   routes.get('/health', (req, res) => res.json({ status: 'ok', imports_enabled: !process.env.VERCEL && !demoMode() }));
 
   // 1. GET /api/clients  (TTL: 120s — stable summary stats)
   routes.get('/clients', async (req, res) => {
-    if (demoMode()) return res.json(MOCK_CLIENTS);
-    let bqClients = [];
+    if (demoMode()) return res.json(fixtures(req, MOCK_CLIENTS));
+    let bqClients;
     const bq = getBigQueryClient();
     if (bq) {
       try {
         const [rows] = await readQuery(bq, {
-          query: `SELECT ${columns('reconciliation_summary_by_client')} FROM ${tableName('reconciliation_summary_by_client')}`,
+          query: `SELECT ${columns('reconciliation_summary_by_client')} FROM ${tableName('reconciliation_summary_by_client')} WHERE ${scope}`,
+          params: paramsFor(req),
         });
-        bqClients = rows.map(normalizeClientRow).filter(c => c.client_gstin && !isTestGstin(c.client_gstin));
+        bqClients = fixtures(req, rows.map(normalizeClientRow)).filter(c => !isTestGstin(c.client_gstin));
       } catch (err) {
-        console.warn('[/api/clients] BQ failed:', err.message);
+        console.warn('[/api/clients] BQ failed:');
         return unavailable(res);
       }
     } else {
@@ -268,7 +256,7 @@ function createApp() {
     }
 
     // Merge registered clients that aren't yet in BQ summary
-    const registered = await getRegisteredClients();
+    const registered = await getRegisteredClients(req);
     const existingGstins = new Set(bqClients.map(c => c.client_gstin));
 
     const merged = [...bqClients];
@@ -306,7 +294,11 @@ function createApp() {
       return res.status(400).json({ error: 'Invalid GSTIN format.' });
     }
 
-    const registered = await getRegisteredClients();
+    if (!req.auth.clients.includes(cleanGstin)) return forbidden(res);
+    if (client_name !== undefined && (typeof client_name !== 'string' || client_name.length > 160)) {
+      return res.status(400).json({ error: 'Client name must be a string of at most 160 characters.' });
+    }
+    const registered = await getRegisteredClients(req);
     if (registered.some(c => c.client_gstin === cleanGstin)) {
       return res.status(409).json({ error: `Client GSTIN ${cleanGstin} is already onboarded.` });
     }
@@ -318,7 +310,7 @@ function createApp() {
       clearCache('/api/clients');
       return res.json({ success: true, client: newEntry });
     } catch (err) {
-      console.warn('[POST /api/clients] Save failed:', err.message);
+      console.warn('[POST /api/clients] Save failed:');
       return res.status(403).json({ error: err.message });
     }
   });
@@ -330,7 +322,7 @@ function createApp() {
   routes.get('/reconciliation', async (req, res) => {
     const { client_gstin, risk_label, mismatch_type, limit, offset, search, exclude_clean } = req.inputs;
     if (demoMode()) {
-      const matching = MOCK_RECONCILIATION.filter(row =>
+      const matching = fixtures(req, MOCK_RECONCILIATION).filter(row =>
         (!client_gstin || row.client_gstin === client_gstin) &&
         (!risk_label || row.risk_label === risk_label) &&
         (!mismatch_type || row.mismatch_type === mismatch_type) &&
@@ -342,8 +334,8 @@ function createApp() {
     }
     const bq = getBigQueryClient();
     if (!bq) return unavailable(res);
-    const filters = [];
-    const params = {};
+    const filters = [scope];
+    const params = paramsFor(req);
     for (const [column, value] of Object.entries({ client_gstin, risk_label, mismatch_type })) {
       if (!value) continue;
       filters.push(`${column} = @${column}`);
@@ -365,29 +357,29 @@ function createApp() {
         const [[count]] = await readQuery(bq, { query: `SELECT COUNT(*) AS total FROM ${rankedView} ${where}`, params });
         total = Number(formatBqRow(count).total);
       }
-      const data = rows.map(({ result_count, ...row }) => withExplanation(formatBqRow(row)));
+      const data = fixtures(req, rows.map(({ result_count, ...row }) => formatBqRow(row))).map(withExplanation);
       return res.json({ data, total, limit, offset });
     } catch (err) {
-      console.warn('[reconciliation] BigQuery read failed:', err.message);
+      console.warn('[reconciliation] BigQuery read failed:');
       return unavailable(res);
     }
   });
 
-  async function findInvoice(reconciliation_id) {
-    if (demoMode()) return MOCK_RECONCILIATION.find(row => row.reconciliation_id === reconciliation_id);
+  async function findInvoice(req, reconciliation_id) {
+    if (demoMode()) return fixtures(req, MOCK_RECONCILIATION).find(row => row.reconciliation_id === reconciliation_id);
     const bq = getBigQueryClient();
     if (!bq) throw new Error('BigQuery is not configured.');
     const [rows] = await readQuery(bq, {
-      query: `SELECT ${columns('reconciliation_risk_ranked')} FROM ${rankedView} WHERE reconciliation_id = @reconciliation_id LIMIT 2`,
-      params: { reconciliation_id },
+      query: `SELECT ${columns('reconciliation_risk_ranked')} FROM ${rankedView} WHERE reconciliation_id = @reconciliation_id AND ${scope} LIMIT 2`,
+      params: paramsFor(req, { reconciliation_id }),
     });
     if (rows.length > 1) throw new Error('Reconciliation ID is not unique.');
-    return rows.length ? formatBqRow(rows[0]) : null;
+    return rows.length && req.auth.clients.includes(rows[0].client_gstin) ? formatBqRow(rows[0]) : null;
   }
 
   routes.get('/reconciliation/detail', async (req, res) => {
     try {
-      const row = await findInvoice(req.inputs.reconciliation_id);
+      const row = await findInvoice(req, req.inputs.reconciliation_id);
       if (!row) return res.status(404).json({ error: 'Reconciliation record not found.' });
       return res.json(withExplanation(row));
     } catch (err) {
@@ -400,7 +392,7 @@ function createApp() {
     const { reconciliation_id, draft_type, lang } = req.inputs;
     let row;
     try {
-      row = await findInvoice(reconciliation_id);
+      row = await findInvoice(req, reconciliation_id);
     } catch (err) {
       console.warn('[communication/draft] Record lookup failed.');
       return unavailable(res);
@@ -427,16 +419,16 @@ function createApp() {
     const bq = getBigQueryClient();
     if (bq) {
       try {
-        const [rows] = await readQuery(bq, { query: `SELECT ${columns('data_quality_flags')} FROM ${tableName('data_quality_flags')}` });
-        const dbFlags = rows.map(formatBqRow);
-        console.log(`[/api/data-quality] BQ returned ${dbFlags.length} live row(s).`);
+        const [rows] = await readQuery(bq, { query: `SELECT ${columns('data_quality_flags')} FROM ${tableName('data_quality_flags')} WHERE ${scope}${req.inputs.client_gstin ? ' AND client_gstin = @client_gstin' : ''}`,
+          params: paramsFor(req, req.inputs.client_gstin ? { client_gstin: req.inputs.client_gstin } : {}) });
+        const dbFlags = fixtures(req, rows.map(formatBqRow));
         return res.json(dbFlags);
       } catch (err) {
-        console.warn('[/api/data-quality] BQ failed:', err.message);
+        console.warn('[/api/data-quality] BQ failed:');
       }
     }
     if (!demoMode()) return unavailable(res);
-    return res.json(MOCK_DATA_QUALITY_FLAGS);
+    return res.json(fixtures(req, MOCK_DATA_QUALITY_FLAGS));
   });
 
   // 5. GET /api/benchmark  (TTL: 300s — completely static CSV, never changes)
@@ -462,20 +454,20 @@ function createApp() {
               COUNTIF(mismatch_type = 'TIMING_DIFFERENCE')        AS timing_diff,
               COUNTIF(mismatch_type = 'DUPLICATE_CLAIM')          AS duplicate
             FROM ${tableName('reconciliation_risk_ranked')}
+            WHERE ${scope}
             GROUP BY client_gstin
             ORDER BY total_itc_at_risk DESC
-            LIMIT 20
-          `
+          `, params: paramsFor(req)
         });
         return res.json(rows.map(formatBqRow));
       } catch (err) {
-        console.warn('[/api/analytics/risk-by-client] BQ failed:', err.message);
+        console.warn('[/api/analytics/risk-by-client] BQ failed:');
       }
     }
     // Minimal mock fallback: derive from MOCK_RECONCILIATION
     if (!demoMode()) return unavailable(res);
     const byClient = {};
-    MOCK_RECONCILIATION.forEach(r => {
+    fixtures(req, MOCK_RECONCILIATION).forEach(r => {
       const k = r.client_gstin || 'UNKNOWN';
       if (!byClient[k]) byClient[k] = { client_gstin: k, total_invoices: 0, risk_count: 0, total_itc_at_risk: 0, missing_in_2b: 0, amount_mismatch: 0, timing_diff: 0, duplicate: 0 };
       byClient[k].total_invoices++;
@@ -498,8 +490,8 @@ function createApp() {
     const bq = getBigQueryClient();
     if (bq) {
       try {
-        const whereClauses = [];
-        const params = {};
+        const whereClauses = [scope];
+        const params = paramsFor(req);
         if (client_gstin) {
           whereClauses.push('client_gstin = @client_gstin');
           params.client_gstin = client_gstin;
@@ -518,20 +510,17 @@ function createApp() {
             ${whereSql}
             GROUP BY filing_period
             ORDER BY (CASE WHEN filing_period IS NULL THEN 1 ELSE 0 END), filing_period ASC
-            LIMIT 24
           `,
           params
         });
         return res.json(rows.map(formatBqRow));
       } catch (err) {
-        console.warn('[/api/analytics/trend] BQ failed:', err.message);
+        console.warn('[/api/analytics/trend] BQ failed:');
       }
     }
     // Mock fallback — optionally filtered by client_gstin
     if (!demoMode()) return unavailable(res);
-    const source = client_gstin
-      ? MOCK_RECONCILIATION.filter(r => r.client_gstin === client_gstin)
-      : MOCK_RECONCILIATION;
+    const source = fixtures(req, MOCK_RECONCILIATION);
     const byPeriod = {};
     source.forEach(r => {
       const k = r.filing_period || 'No GSTR-2B record';
@@ -556,29 +545,32 @@ function createApp() {
           query: `
             SELECT
               vendor_gstin,
-              vendor_name,
-              total_invoices,
-              clean_matches,
-              missing_in_2b,
-              amount_mismatches,
-              timing_differences,
-              duplicate_claims,
-              total_itc_at_risk,
-              match_rate
-            FROM ${tableName('vendor_compliance_summary')}
-            ORDER BY total_itc_at_risk DESC
-          `
+              MIN(vendor_name) AS vendor_name,
+              COUNT(*) AS total_invoices,
+              COUNTIF(mismatch_type = 'CLEAN_MATCH') AS clean_matches,
+              COUNTIF(mismatch_type = 'MISSING_IN_2B') AS missing_in_2b,
+              COUNTIF(mismatch_type = 'AMOUNT_MISMATCH') AS amount_mismatches,
+              COUNTIF(mismatch_type = 'TIMING_DIFFERENCE') AS timing_differences,
+              COUNTIF(mismatch_type = 'DUPLICATE_CLAIM') AS duplicate_claims,
+              ROUND(SUM(itc_at_risk), 2) AS total_itc_at_risk,
+              ROUND(100 * SAFE_DIVIDE(COUNTIF(mismatch_type = 'CLEAN_MATCH'), COUNT(*)), 1) AS match_rate
+            FROM ${rankedView}
+            WHERE ${scope} AND vendor_gstin IS NOT NULL
+              ${req.inputs.client_gstin ? 'AND client_gstin = @client_gstin' : ''}
+            GROUP BY vendor_gstin
+            ORDER BY total_itc_at_risk DESC, vendor_gstin
+          `, params: paramsFor(req, req.inputs.client_gstin ? { client_gstin: req.inputs.client_gstin } : {})
         });
         return res.json(rows.map(formatBqRow));
       } catch (err) {
-        console.warn('[/api/vendor-summary] BQ failed:', err.message);
+        console.warn('[/api/vendor-summary] BQ failed:');
       }
     }
 
     // Mock fallback: derive per-vendor aggregation from MOCK_RECONCILIATION
     if (!demoMode()) return unavailable(res);
     const byVendor = {};
-    MOCK_RECONCILIATION.forEach(r => {
+    fixtures(req, MOCK_RECONCILIATION).forEach(r => {
       const k = r.vendor_gstin;
       if (!k) return;
       if (!byVendor[k]) byVendor[k] = {
@@ -612,10 +604,35 @@ function createApp() {
 
 
 
+  routes.get('/ready', async (req, res) => {
+    const gemini = { configured: geminiConfigured() };
+    let timer;
+    try {
+      const bq = getBigQueryClient();
+      if (!bq) throw new Error();
+      await Promise.race([
+        readQuery(bq, { query: `SELECT reconciliation_id FROM ${rankedView} WHERE ${scope} LIMIT 1`,
+          params: paramsFor(req), jobTimeoutMs: 4500 }),
+        new Promise((_, reject) => { timer = setTimeout(reject, 5000); }),
+      ]);
+      return res.json({ status: 'ready', bigquery: 'ready', gemini, revision: process.env.VERCEL_GIT_COMMIT_SHA || null });
+    } catch {
+      return res.status(503).json({ status: 'unready', bigquery: 'unavailable', gemini, code: 'DATA_SOURCE_UNAVAILABLE' });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
   registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
     process.env.DECISIONFORGE_TENANT || 'local');
 
-  app.use('/api', routes);
+  routes.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    const status = [400, 413, 415].includes(error.status) ? error.status : 500;
+    return res.status(status).json({ error: status === 500 ? 'Internal server error.' : 'Invalid request body.' });
+  });
+  app.use('/api', routes, (req, res) => res.status(404).json({ error: 'API route not found.' }));
   app.use(routes);
   return app;
 }

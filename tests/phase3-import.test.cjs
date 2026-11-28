@@ -1,3 +1,4 @@
+const { token, user, authenticated, demoClients } = require('./access-fixtures.cjs');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -21,6 +22,7 @@ async function start(directory, { hosted = false, tenant = 'test-tenant' } = {})
     const app = require('./api/index.js');
     const server = app.listen(0, '127.0.0.1', () => console.log('LISTEN ' + server.address().port));
   `], { env: { ...process.env, VERCEL: hosted ? '1' : '', DEMO_MODE: 'false',
+    ACCESS_USERS_JSON: JSON.stringify([user(token, tenant, [client, otherClient])]),
     DECISIONFORGE_IMPORT_DIR: directory, DECISIONFORGE_TENANT: tenant, BIGQUERY_CREDENTIALS: 'disabled-for-test' },
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let errors = '';
@@ -38,7 +40,7 @@ async function start(directory, { hosted = false, tenant = 'test-tenant' } = {})
   });
   return {
     async request(url, options) {
-      const response = await fetch('http://127.0.0.1:' + port + '/api' + url, options);
+      const response = await fetch('http://127.0.0.1:' + port + '/api' + url, authenticated(options));
       return { status: response.status, body: await response.json() };
     },
     async stop() {

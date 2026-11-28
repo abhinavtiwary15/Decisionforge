@@ -1,3 +1,4 @@
+const { token, user, authenticated, demoClients } = require('./access-fixtures.cjs');
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
@@ -34,6 +35,7 @@ function json(body) {
 }
 
 async function withEntry(entry, dataDir, action) {
+  process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'local', [client, vendor], true)]);
   process.env.DEMO_MODE = 'false';
   process.env.BIGQUERY_CREDENTIALS = '{}';
   process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
@@ -47,7 +49,7 @@ async function withEntry(entry, dataDir, action) {
   await once(server, 'listening');
   try {
     return await action(async (url, options) => {
-      const response = await fetch('http://127.0.0.1:' + server.address().port + url, options);
+      const response = await fetch('http://127.0.0.1:' + server.address().port + url, authenticated(options));
       return { status: response.status, body: await response.json() };
     });
   } finally {
@@ -65,7 +67,7 @@ async function contract(request) {
   }
 
   for (const route of ['/health', '/clients', '/benchmark', '/data-quality', '/analytics/risk-by-client',
-    '/analytics/trend', '/vendor-summary', '/cache-stats']) await check('/api' + route, 200);
+    '/analytics/trend', '/vendor-summary', '/cache-stats', '/ready']) await check('/api' + route, 200);
 
   const page = await check('/api/reconciliation?limit=500', 200);
   assert.equal(page.limit, 100);
@@ -125,7 +127,7 @@ function mockBigQuery(t) {
     if (query.includes('FROM `fixture-project.phase2_staging.data_quality_flags`')) {
       return [[{ client_gstin: client, flag_type: 'UNKNOWN_AMOUNT', reconciliation_id: 'a'.repeat(64) }]];
     }
-    if (query.includes('FROM `fixture-project.phase2_staging.vendor_compliance_summary`')) {
+    if (query.includes('GROUP BY vendor_gstin')) {
       return [[{ vendor_gstin: vendor, total_invoices: 2, total_itc_at_risk: 630 }]];
     }
     if (query.includes('GROUP BY filing_period')) return [[{ filing_period: '2026-03', total_itc_at_risk: 630 }]];

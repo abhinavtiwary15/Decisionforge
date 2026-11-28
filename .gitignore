@@ -29,6 +29,10 @@ __pycache__/
 scratch/
 
 .env*
+!.env.example
 
 # Local import database (contains client financial data)
 data/local-imports/
+
+# Local review database (contains client notes)
+data/local-reviews/

@@ -247,4 +247,4 @@ function getTemplate(record, type = 'explanation', lang = 'en') {
   return buildContent(record, type, lang).template;
 }
 
-module.exports = { callGeminiApi, createAiService, renderStructuredText, getTemplate, buildContent };
+module.exports = { geminiConfigured: () => Boolean(getGeminiApiKey()), callGeminiApi, createAiService, renderStructuredText, getTemplate, buildContent };

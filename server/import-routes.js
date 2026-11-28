@@ -23,6 +23,7 @@ function requestedClient(req) {
   const value = req.query.client_gstin ?? req.body?.client_gstin;
   const client = typeof value === 'string' ? value.trim().toUpperCase() : '';
   if (!GSTIN.test(client)) throw new ImportError('A valid client_gstin is required.');
+  if (!req.auth.clients.includes(client)) throw new ImportError('Access to this client is forbidden.', 403);
   return client;
 }
 
@@ -120,9 +121,12 @@ function registerImportRoutes(routes, directory, tenant) {
   }
 
   function enabled(req, res, next) {
-    if (process.env.VERCEL) return res.status(403).json({
+    if (process.env.VERCEL || process.env.DEMO_MODE === 'true') return res.status(403).json({
       error: 'Imports are disabled in this deployment. Use the local app with durable storage.',
       code: 'IMPORTS_DISABLED',
+    });
+    if (req.auth.tenant !== tenant) return res.status(403).json({
+      error: 'Imports are disabled for this tenant on this local instance.', code: 'FORBIDDEN',
     });
     let originAllowed = true;
     if (req.get('Origin')) {

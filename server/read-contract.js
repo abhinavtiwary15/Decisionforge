@@ -53,6 +53,8 @@ function invoiceQuery(query) {
   return { reconciliation_id: query.reconciliation_id };
 }
 
+const scopedQuery = query => ({ client_gstin: clientGstin(query.client_gstin) });
+
 const readQueries = {
   '/clients': () => ({}),
   '/reconciliation': pageQuery,
@@ -62,11 +64,11 @@ const readQueries = {
     draft_type: choice(query.draft_type, ['vendor', 'client'], 'draft_type', 'vendor'),
     lang: choice(query.lang, ['en', 'hi'], 'lang', 'en'),
   }),
-  '/data-quality': () => ({}),
+  '/data-quality': scopedQuery,
   '/benchmark': () => ({}),
   '/analytics/risk-by-client': () => ({}),
   '/analytics/trend': query => ({ client_gstin: clientGstin(query.client_gstin) }),
-  '/vendor-summary': () => ({}),
+  '/vendor-summary': scopedQuery,
 };
 
 function createReadCache(demoMode) {
@@ -85,12 +87,18 @@ function createReadCache(demoMode) {
     },
     middleware(req, res, next) {
       const route = req.path.toLowerCase().replace(/\/$/, '');
-      if (req.method !== 'GET' || !Object.hasOwn(readQueries, route)) return next();
+      if (!['GET', 'HEAD'].includes(req.method) || !Object.hasOwn(readQueries, route)) return next();
       try {
         req.inputs = readQueries[route](req.query);
       } catch (error) {
         return res.status(400).json({ error: error.message, code: 'INVALID_QUERY' });
       }
+
+      if (req.inputs.client_gstin && !req.auth?.clients.includes(req.inputs.client_gstin)) {
+        return res.status(403).json({ error: 'Access to this client is forbidden.', code: 'FORBIDDEN' });
+      }
+
+      if (req.method === 'HEAD') return next();
 
       // These endpoints must verify the current row before checking rendered text.
       if (route === '/reconciliation/detail' || route === '/communication/draft') {
@@ -100,7 +108,7 @@ function createReadCache(demoMode) {
 
       // Only validated inputs influence the cache. Use a digest so exposed
       // diagnostics and retained keys do not contain identifiers or search text.
-      const key = crypto.createHash('sha256').update(JSON.stringify([demoMode(), route, req.inputs])).digest('hex');
+      const key = crypto.createHash('sha256').update(JSON.stringify([demoMode(), req.auth?.tenant, req.auth?.clients, route, req.inputs])).digest('hex');
       prune();
       if (entries.has(key)) return res.json(entries.get(key).body);
       const json = res.json.bind(res);

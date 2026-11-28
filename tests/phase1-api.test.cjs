@@ -1,3 +1,4 @@
+const { token, user, authenticated, demoClients } = require('./access-fixtures.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { once } = require('node:events');
@@ -12,6 +13,7 @@ const routes = [
 ];
 
 async function withApp(entry, mode, run) {
+  process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'local', demoClients)]);
   process.env.VERCEL = '1';
   process.env.DEMO_MODE = String(mode);
   process.env.BIGQUERY_CREDENTIALS = '{}';
@@ -20,7 +22,7 @@ async function withApp(entry, mode, run) {
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
-    await run((path) => fetch('http://127.0.0.1:' + server.address().port + '/api' + path));
+    await run((path) => fetch('http://127.0.0.1:' + server.address().port + '/api' + path, authenticated()));
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
