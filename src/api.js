@@ -86,7 +86,12 @@ export const api = {
   getReconciliationDetail: (reconciliationId, signal) =>
     apiFetch(`/api/reconciliation/detail?reconciliation_id=${encodeURIComponent(reconciliationId)}`, signal),
 
-  getDataQuality: (client, signal) => apiFetch('/api/data-quality' + clientQuery(client), signal),
+  getDataQuality: async (client, signal) => {
+    const result = await apiFetch('/api/data-quality' + clientQuery(client), signal);
+    return result.data?.coverage === 'local_only'
+      ? { ...result, data: result.data.data, coverage: 'local_only' }
+      : result;
+  },
 
   getBenchmark: signal => apiFetch('/api/benchmark', signal),
 

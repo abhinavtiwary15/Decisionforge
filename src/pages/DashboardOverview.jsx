@@ -60,7 +60,16 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
     return <SkeletonPage title="GST Reconciliation Console" />;
   }
 
-  if (contextData?.sourceError) return <h1 className="page-title">GST Reconciliation Console</h1>;
+  if (contextData?.sourceError) return <div className="space-y-4">
+    <h1 className="page-title">GST Reconciliation Console</h1>
+    {quality.coverage === 'local_only' && <section aria-label="Local import data quality">
+      <h2 className="section-header">Local import data quality</h2>
+      <p>BigQuery data quality is unavailable.</p>
+      <ul>{dataQualityFlags.map(flag => <li key={flag.reconciliation_id}>
+        {flag.client_gstin} · {flag.invoice_number || 'Statement'} · {flag.flag_type} · {flag.validation_error}
+      </li>)}</ul>
+    </section>}
+  </div>;
 
   const flagsUnavailable = quality.loading || Boolean(quality.error);
 
@@ -141,7 +150,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
         <div className="bg-paper p-4 border border-ink border-opacity-15 border-l-2 border-l-vermillion">
           <p className="label-caps text-vermillion!">Needs Attention</p>
           <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{flagsUnavailable ? 'Unavailable' : `${displayedFlags.length} flags`}</p>
-          <p className="text-[10px] text-ink-55 mt-1">Flags in the selected scope</p>
+          <p className="text-[10px] text-ink-55 mt-1">{quality.coverage === 'local_only' ? 'Local imports only. BigQuery unavailable.' : 'Flags in the selected scope'}</p>
         </div>
       </div>
 

@@ -416,17 +416,19 @@ function createApp() {
   });
 
   routes.get('/data-quality', async (req, res) => {
+    const localFlags = imports.qualityFlags(req);
     const bq = getBigQueryClient();
     if (bq) {
       try {
         const [rows] = await readQuery(bq, { query: `SELECT ${columns('data_quality_flags')} FROM ${tableName('data_quality_flags')} WHERE ${scope}${req.inputs.client_gstin ? ' AND client_gstin = @client_gstin' : ''}`,
           params: paramsFor(req, req.inputs.client_gstin ? { client_gstin: req.inputs.client_gstin } : {}) });
         const dbFlags = fixtures(req, rows.map(formatBqRow));
-        return res.json(dbFlags);
+        return res.json([...dbFlags, ...localFlags]);
       } catch (err) {
         console.warn('[/api/data-quality] BQ failed:');
       }
     }
+    if (localFlags.length) return res.json({ data: localFlags, coverage: 'local_only' });
     if (!demoMode()) return unavailable(res);
     return res.json(fixtures(req, MOCK_DATA_QUALITY_FLAGS));
   });
@@ -624,7 +626,7 @@ function createApp() {
   });
 
   registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
-  registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
+  const imports = registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
     process.env.DECISIONFORGE_TENANT || 'local');
 
   routes.use((error, req, res, next) => {

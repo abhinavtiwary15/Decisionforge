@@ -249,3 +249,30 @@ test('C01 frontend sends multipart staging and JSON commit bodies', async t => {
   assert.equal(committed.error, null);
   assert.deepEqual(JSON.parse(posted.mock.calls[1].arguments[1].body), { client_gstin: client, import_id: 'abc', mapping });
 });
+
+test('N03 missing recipient is quarantined and visible only to the uploading firm', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'df-recipient-'));
+  const server = await start(directory);
+  let isolated;
+  try {
+    const missing = { ...b2b };
+    delete missing.gstin;
+    const response = await upload(server, 'missing.json', 'application/json', JSON.stringify(missing), 'gstr2b');
+    console.log('Unknown recipient stage:', response.status);
+    assert.equal(response.status, 201);
+    const saved = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: response.body.import_id }));
+    assert.equal(saved.status, 202);
+    assert.equal(saved.body.status, 'quarantined');
+    const flags = await server.request('/data-quality?client_gstin=' + client);
+    assert.equal(flags.status, 200);
+    assert.equal(flags.body.coverage, 'local_only');
+    assert.deepEqual(flags.body.data.map(flag => flag.flag_type), ['UNKNOWN_RECIPIENT']);
+    assert.equal(flags.body.data[0].client_gstin, client);
+    console.log('Quality scope:', flags.body.coverage, flags.body.data.map(flag => flag.flag_type).join());
+    isolated = await start(directory, { tenant: 'other-tenant' });
+    const unrelated = await isolated.request('/data-quality?client_gstin=' + client);
+    assert.equal(unrelated.status, 503);
+  } finally {
+    await Promise.all([server.stop(), isolated?.stop()]);
+  }
+});

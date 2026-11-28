@@ -201,9 +201,11 @@ function registerImportRoutes(routes, directory, tenant) {
         schemaId = createHash('sha256').update(JSON.stringify(data.headers)).digest('hex');
       } else {
         const actual = data.section_summary.recipient_gstin;
-        if ((actual && actual !== client) || [...data.records, ...data.flagged_records].some(row => row.recipient_gstin !== client)) {
+        const known = [actual, ...[...data.records, ...data.flagged_records].map(row => row.recipient_gstin)];
+        if (known.some(recipient => typeof recipient === 'string' && GSTIN.test(recipient) && recipient !== client)) {
           throw new ImportError('GSTR-2B recipient GSTIN must match the selected client.', 422);
         }
+        data.unknown_recipient = actual !== client || known.some(recipient => recipient !== client);
       }
       const local = getStore();
       const row = local.stage(client, kind, data, schemaId);
@@ -248,14 +250,28 @@ function registerImportRoutes(routes, directory, tenant) {
     const parsed = row.kind === 'pr' ? await javascript('normalize', staged, req.body.mapping) : staged;
     const allRows = [...parsed.records, ...parsed.flagged_records].sort((a, b) => a.source_row_number - b.source_row_number);
     const declaredMismatch = parsed.section_summary?.sections.B2B.status === 'mismatch';
-    const quarantined = !allRows.length || declaredMismatch;
-    const records = recordsWithSource(row.kind, staged.source_document_hash || row.id, row.client, allRows);
+    const quarantined = !allRows.length || declaredMismatch || Boolean(staged.unknown_recipient);
+    const documentId = staged.source_document_hash || row.id;
+    const records = staged.unknown_recipient ? allRows : recordsWithSource(row.kind, documentId, row.client, allRows);
+    const unknown = staged.unknown_recipient ? (allRows.length ? allRows : [{}]) : [];
+    const quality_flags = unknown.map((record, index) => ({
+      reconciliation_id: createHash('sha256').update(JSON.stringify([row.client, documentId, index])).digest('hex'),
+      client_gstin: row.client,
+      recipient_gstin: null,
+      vendor_gstin: record.vendor_gstin ?? null,
+      invoice_number: record.invoice_number ?? null,
+      invoice_date: record.invoice_date ?? null,
+      flag_type: 'UNKNOWN_RECIPIENT',
+      validation_error: 'Statement recipient is missing or invalid. The invoice was quarantined.',
+      source: 'gstr2b',
+    }));
     const skipped = parsed.section_summary ? Object.values(parsed.section_summary.unsupported_sections).reduce((sum, count) => sum + count, 0) : 0;
     const committed = getStore().commit(row.client, row.id, records, {
       summary: parsed.summary || { total: allRows.length + skipped, clean: parsed.records.length, flagged: parsed.flagged_records.length,
         skipped,
         issues_count: parsed.issues.length },
       issues: parsed.issues,
+      quality_flags,
       filing_period: filingPeriod(row.kind, parsed, allRows, req.body.filing_period),
       ...(parsed.section_summary ? { section_summary: parsed.section_summary } : {}),
     }, quarantined);
@@ -305,6 +321,14 @@ function registerImportRoutes(routes, directory, tenant) {
     }
   }, 5000);
   timer.unref();
+  return {
+    qualityFlags(req) {
+      if (process.env.VERCEL || process.env.DEMO_MODE === 'true' || req.auth.tenant !== tenant ||
+          (!store && !existsSync(path.join(directory, 'imports.sqlite')))) return [];
+      const clients = req.inputs?.client_gstin ? [req.inputs.client_gstin] : req.auth.clients;
+      return getStore().qualityFlags(clients);
+    },
+  };
 }
 
 module.exports = { registerImportRoutes };

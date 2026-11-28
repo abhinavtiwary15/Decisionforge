@@ -135,7 +135,15 @@ function openImportStore(directory, tenant) {
     `).run(error ? 'failed' : 'completed', result === null ? null : JSON.stringify(result), error, id, tenant, lease);
   }
 
-  return { get, prune, stage, mapping, saveMapping, commit, reconciliationFor, claim, finish, close: () => db.close() };
+  function qualityFlags(clients) {
+    return db.prepare(`SELECT flag.value AS item FROM imports
+      JOIN json_each(imports.report_json, '$.quality_flags') AS flag
+      WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
+      ORDER BY imports.committed_at DESC, CAST(flag.key AS INTEGER)`)
+      .all(tenant, JSON.stringify(clients)).map(row => decode(row.item));
+  }
+
+  return { get, prune, stage, mapping, saveMapping, commit, reconciliationFor, claim, finish, qualityFlags, close: () => db.close() };
 }
 
 function publicImport(row) {

@@ -101,7 +101,7 @@ function createReadCache(demoMode) {
       if (req.method === 'HEAD') return next();
 
       // These endpoints must verify the current row before checking rendered text.
-      if (route === '/reconciliation/detail' || route === '/communication/draft') {
+      if (route === '/reconciliation/detail' || route === '/communication/draft' || route === '/data-quality') {
         res.set('Cache-Control', 'no-store');
         return next();
       }

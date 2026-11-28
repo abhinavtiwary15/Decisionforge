@@ -82,7 +82,7 @@ export default function ReportsAnalytics() {
   const demo = contextData?.source === 'demo';
   const quality = useScopedData(JSON.stringify([reportKey, demo]), signal =>
     reportType === 'quality' && !demo ? api.getDataQuality(selectedClient, signal) : Promise.resolve({}));
-  const qualityReady = !quality.error && quality.source !== 'demo' && Array.isArray(quality.data);
+  const qualityReady = quality.coverage !== 'local_only' && !quality.error && quality.source !== 'demo' && Array.isArray(quality.data);
   const exportAllowed = contextData?.source === 'live' && (reportType === 'quality' ? qualityReady :
     reportType === 'summary' ? !contextData.sourceError && !analyticsLoading && !analyticsError : true);
 
@@ -422,7 +422,7 @@ export default function ReportsAnalytics() {
               </div>
 
               {reportType === 'quality' && !demo && !qualityReady && (
-                quality.error ? <p role="alert">Data quality unavailable. PDF export is disabled.</p> :
+                quality.error || quality.coverage === 'local_only' ? <p role="alert">Data quality unavailable. PDF export is disabled.</p> :
                   <p role="status">Checking data quality availability…</p>
               )}
               {demo && <p>Exports are disabled for demo data.</p>}
