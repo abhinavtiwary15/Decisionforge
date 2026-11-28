@@ -51,6 +51,10 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
     if (exclude_clean) return res.json({ ...pageAt([invoice], offset, limit), total: 1 });
     res.json(pageAt(rowList.slice(offset, offset + limit), offset, limit));
   });
+  app.get('/api/exports', (req, res) => {
+    const rows = req.query.type === 'detailed' ? [invoice] : rowList;
+    res.json({ snapshot_at: '2026-11-28T08:00:00.000Z', total: rows.length, source: 'bigquery', data: { rows } });
+  });
   app.get('/api/reconciliation/review', (_, res) => res.json({ status: 'open', note: '', updated_at: null }));
   app.get('/api/reconciliation/detail', (_, res) => res.json(invoice));
   app.get('/api/communication/draft', (_, res) => res.json({ draft: 'दस्तावेज़ जाँचें', source: 'template' }));

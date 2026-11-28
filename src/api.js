@@ -83,6 +83,12 @@ export const api = {
     return apiFetch(`/api/reconciliation?${q.toString()}`, signal);
   },
 
+  getExportSnapshot: (params, signal) => {
+    const q = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) if (value) q.set(key, String(value));
+    return apiFetch('/api/exports?' + q, signal);
+  },
+
   getReconciliationDetail: (reconciliationId, signal) =>
     apiFetch(`/api/reconciliation/detail?reconciliation_id=${encodeURIComponent(reconciliationId)}`, signal),
 

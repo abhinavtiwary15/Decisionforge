@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
 import { useScopedData } from '../useScopedData';
-import { downloadCsv, fetchLedgerRows, ledgerCsv } from '../exports.mjs';
+import { downloadCsv, requireSnapshot, ledgerCsv } from '../exports.mjs';
 import { useAppData } from '../AppDataContext';
 
 export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoice }) {
@@ -30,8 +30,8 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
     exportController.current = controller;
     setExportResult({ filterKey, busy: true });
     try {
-      const rows = await fetchLedgerRows(api.getReconciliation, filters, controller.signal);
-      if (!controller.signal.aborted) downloadCsv(ledgerCsv(rows), 'DecisionForge_Ledger.csv');
+      const snapshot = requireSnapshot(await api.getExportSnapshot({ ...filters, type: 'ledger' }, controller.signal));
+      if (!controller.signal.aborted) downloadCsv(ledgerCsv(snapshot.data.rows, snapshot), 'DecisionForge_Ledger.csv');
     } catch (error) {
       if (!controller.signal.aborted) setExportResult({ filterKey, error: error.message });
     } finally {

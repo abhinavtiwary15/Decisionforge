@@ -44,7 +44,7 @@ export function reportSections(type, data) {
   }
 }
 
-export function createReportPdf(PDFDocument, font, { type, client, profile, data }) {
+export function createReportPdf(PDFDocument, font, { type, client, profile, data, snapshot }) {
   const doc = new PDFDocument({ size: 'A4', margin: 40, autoFirstPage: false, font,
     info: { Title: reportTitles[type] } });
   doc.addPage();
@@ -58,6 +58,7 @@ export function createReportPdf(PDFDocument, font, { type, client, profile, data
   doc.fontSize(20).text('DecisionForge');
   doc.fontSize(14).text(reportTitles[type]);
   doc.fontSize(9).text(`Client scope: ${client || 'All authorized clients'}`);
+  if (snapshot) doc.text(`Source: ${snapshot.source} | Snapshot: ${snapshot.snapshot_at} | Total: ${snapshot.total}`);
   if (profile?.name?.trim()) {
     write(`Prepared by: ${profile.name.trim()}`);
     if (profile.firm?.trim()) write(profile.firm.trim());

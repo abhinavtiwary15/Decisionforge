@@ -9,6 +9,7 @@ const { demoMode, tagDemoResponses, unavailable, benchmark } = require('./data-s
 const { createReadCache, demoIdentity, GSTIN, RISK_ORDER } = require('./read-contract.js');
 const { createAccess, forbidden } = require('./access');
 const { registerReviewRoutes } = require('./reviews');
+const { MAX_ROWS, sendSnapshot } = require('./export-snapshot');
 const { registerImportRoutes } = require('./import-routes');
 const viewContract = require('./view-contract.json');
 const columns = view => viewContract[view].join(', ');
@@ -319,6 +320,62 @@ function createApp() {
   // SQL LIMIT/OFFSET is applied AT THE DATABASE LEVEL — we never fetch all rows
   // into Node memory and slice in JS. Confirmed: WHERE + LIMIT + OFFSET are part
   // of the parameterised SQL sent to BigQuery.
+  function reconciliationFilter(req) {
+    const { client_gstin, risk_label, mismatch_type, search, exclude_clean, type } = req.inputs;
+    const filters = [scope];
+    const params = paramsFor(req);
+    for (const [column, value] of Object.entries({ client_gstin, risk_label, mismatch_type })) {
+      if (!value) continue;
+      filters.push(`${column} = @${column}`);
+      params[column] = value;
+    }
+    if (exclude_clean || type === 'detailed') filters.push("mismatch_type != 'CLEAN_MATCH'");
+    if (search) {
+      filters.push('(STRPOS(LOWER(invoice_number), @search) > 0 OR STRPOS(LOWER(vendor_name), @search) > 0 OR STRPOS(LOWER(vendor_gstin), @search) > 0)');
+      params.search = search;
+    }
+    return { where: `WHERE ${filters.join(' AND ')}`, params };
+  }
+
+  routes.get('/exports', async (req, res) => {
+    const { type } = req.inputs;
+    if (demoMode()) return res.status(403).json({ error: 'Demo exports are disabled.' });
+    if (!type) return res.status(400).json({ error: 'An export type is required.' });
+    const bq = getBigQueryClient();
+    if (!bq) return unavailable(res);
+    const { where, params } = reconciliationFilter(req);
+    let select = `SELECT ${columns('reconciliation_risk_ranked')} FROM ${rankedView} ${where} ORDER BY ${ORDER}`;
+    if (type === 'quality') {
+      if (req.inputs.risk_label || req.inputs.mismatch_type || req.inputs.search || req.inputs.exclude_clean) {
+        return res.status(400).json({ error: 'Quality exports accept only a client scope.' });
+      }
+      select = `SELECT ${columns('data_quality_flags')} FROM ${tableName('data_quality_flags')} ${where}
+        ORDER BY client_gstin, reconciliation_id`;
+    } else if (type === 'summary') {
+      select = `SELECT client_gstin, filing_period, mismatch_type, risk_label,
+        COUNT(*) AS record_count, SUM(itc_at_risk) AS total_itc_at_risk FROM ${rankedView} ${where}
+        GROUP BY client_gstin, filing_period, mismatch_type, risk_label
+        ORDER BY client_gstin, filing_period, mismatch_type, risk_label`;
+    } else if (type === 'compliance') {
+      select = `SELECT vendor_gstin, MIN(vendor_name) AS vendor_name, COUNT(*) AS total_invoices,
+        COUNTIF(mismatch_type = 'CLEAN_MATCH') AS clean_matches, COUNTIF(mismatch_type = 'MISSING_IN_2B') AS missing_in_2b,
+        ROUND(SUM(itc_at_risk), 2) AS total_itc_at_risk,
+        ROUND(100 * SAFE_DIVIDE(COUNTIF(mismatch_type = 'CLEAN_MATCH'), COUNT(*)), 1) AS match_rate
+        FROM ${rankedView} ${where} GROUP BY vendor_gstin ORDER BY total_itc_at_risk DESC, vendor_gstin`;
+    }
+    try {
+      const [[snapshot]] = await readQuery(bq, {
+        query: `SELECT CURRENT_TIMESTAMP() AS snapshot_at,
+          ARRAY(${select.replace(/^SELECT /, 'SELECT AS STRUCT ')} LIMIT @export_limit) AS rows`,
+        params: { ...params, export_limit: MAX_ROWS + 1 },
+      });
+      if (!snapshot?.snapshot_at || !Array.isArray(snapshot.rows)) return unavailable(res);
+      return sendSnapshot(res, type, snapshot.rows.map(formatBqRow), formatBqRow(snapshot).snapshot_at);
+    } catch {
+      return unavailable(res);
+    }
+  });
+
   routes.get('/reconciliation', async (req, res) => {
     const { client_gstin, risk_label, mismatch_type, limit, offset, search, exclude_clean } = req.inputs;
     if (demoMode()) {
@@ -334,19 +391,7 @@ function createApp() {
     }
     const bq = getBigQueryClient();
     if (!bq) return unavailable(res);
-    const filters = [scope];
-    const params = paramsFor(req);
-    for (const [column, value] of Object.entries({ client_gstin, risk_label, mismatch_type })) {
-      if (!value) continue;
-      filters.push(`${column} = @${column}`);
-      params[column] = value;
-    }
-    if (exclude_clean) filters.push("mismatch_type != 'CLEAN_MATCH'");
-    if (search) {
-      filters.push('(STRPOS(LOWER(invoice_number), @search) > 0 OR STRPOS(LOWER(vendor_name), @search) > 0 OR STRPOS(LOWER(vendor_gstin), @search) > 0)');
-      params.search = search;
-    }
-    const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
+    const { where, params } = reconciliationFilter(req);
     try {
       const [rows] = await readQuery(bq, {
         query: `SELECT ${columns('reconciliation_risk_ranked')}, COUNT(*) OVER () AS result_count FROM ${rankedView} ${where} ORDER BY ${ORDER} LIMIT @limit OFFSET @offset`,

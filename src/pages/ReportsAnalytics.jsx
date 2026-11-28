@@ -5,7 +5,7 @@ import {
   CartesianGrid, Cell, PieChart, Pie, AreaChart, Area
 } from 'recharts';
 import { useScopedData } from '../useScopedData';
-import { downloadFile, fetchLedgerRows } from '../exports.mjs';
+import { downloadFile, requireSnapshot } from '../exports.mjs';
 import { renderReport } from '../reports.mjs';
 import { api, safeStr, safeFloat, safeInt } from '../api';
 import { useAppData } from '../AppDataContext';
@@ -122,24 +122,9 @@ export default function ReportsAnalytics() {
     const store = (status, error) => setFeedback({ key: reportKey, status, error });
     store('generating');
     try {
-      let data;
-      if (reportType === 'quality') data = { rows: quality.data };
-      else if (reportType === 'detailed') data = { rows: await fetchLedgerRows(api.getReconciliation,
-        { client_gstin: selectedClient, exclude_clean: true }, signal) };
-      else if (reportType === 'compliance') {
-        const vendors = await api.getVendorSummary(selectedClient, signal);
-        if (vendors.error || vendors.source === 'demo' || !Array.isArray(vendors.data)) {
-          throw new Error(vendors.error || 'Vendor compliance is unavailable.');
-        }
-        data = { rows: vendors.data };
-      } else {
-        data = {
-          clients: selectedClient ? riskByClient.filter(row => row.client_gstin === selectedClient) : riskByClient,
-          trend: trendData,
-          distribution: totalRows ? mismatchDistribution : [],
-        };
-      }
-      const pdf = await renderReport({ type: reportType, client: selectedClient, profile: contextData.profile, data }, signal);
+      const snapshot = requireSnapshot(await api.getExportSnapshot({ type: reportType, client_gstin: selectedClient }, signal));
+      const pdf = await renderReport({ type: reportType, client: selectedClient, profile: contextData.profile,
+        data: snapshot.data, snapshot }, signal);
       if (signal.aborted) return;
       const date = new Date().toISOString().slice(0, 10);
       downloadFile(pdf, `DecisionForge_${reportType}_${selectedClient || 'ALL'}_${date}.pdf`);

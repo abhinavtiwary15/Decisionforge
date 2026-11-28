@@ -66,6 +66,10 @@ const readQueries = {
   }),
   '/data-quality': scopedQuery,
   '/benchmark': () => ({}),
+  '/exports': query => ({
+    ...pageQuery({ ...query, limit: undefined, offset: undefined }),
+    type: choice(query.type, ['ledger', 'detailed', 'summary', 'quality', 'compliance'], 'type'),
+  }),
   '/analytics/risk-by-client': () => ({}),
   '/analytics/trend': query => ({ client_gstin: clientGstin(query.client_gstin) }),
   '/vendor-summary': scopedQuery,
@@ -101,7 +105,7 @@ function createReadCache(demoMode) {
       if (req.method === 'HEAD') return next();
 
       // These endpoints must verify the current row before checking rendered text.
-      if (route === '/reconciliation/detail' || route === '/communication/draft' || route === '/data-quality') {
+      if (route === '/reconciliation/detail' || route === '/communication/draft' || route === '/data-quality' || route === '/exports') {
         res.set('Cache-Control', 'no-store');
         return next();
       }

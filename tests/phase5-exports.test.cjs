@@ -12,23 +12,17 @@ test('G03 hash routes round-trip screen and reconciliation identity', async () =
   console.log('Hash routes:', pageHash('ledger'), pageHash('invoice', id));
 });
 
-test('H08 exports all filtered pages with BOM, formula escaping and no mislabeled snapshots', async () => {
-  const { ledgerCsv, fetchLedgerRows } = await import('../src/exports.mjs');
+test('H08 exports the captured snapshot with BOM, formula escaping and no mislabeled snapshots', async () => {
+  const { ledgerCsv, requireSnapshot } = await import('../src/exports.mjs');
   const filters = { client_gstin: '29BBBBB1111B2Z6', search: 'in', risk_label: 'HIGH' };
-  const calls = [];
   const rows = Array.from({ length: 107 }, (_, index) => ({
     reconciliation_id: String(index), invoice_number: index === 0 ? '=X' : 'IN-' + index,
     vendor_name: '+A\nहिन्दी "कंपनी"', vendor_gstin: ' @unsafe', client_gstin: filters.client_gstin,
     mismatch_type: '-value', itc_at_risk: -7,
   }));
-  const signal = new AbortController().signal;
-  const result = await fetchLedgerRows(async (params, actualSignal) => {
-    assert.equal(actualSignal, signal);
-    calls.push(params);
-    return { data: { ...params, total: rows.length, data: rows.slice(params.offset, params.offset + params.limit) } };
-  }, filters, signal);
-  assert.deepEqual(calls, [{ ...filters, limit: 100, offset: 0 }, { ...filters, limit: 100, offset: 100 }]);
-  const csv = ledgerCsv(result);
+  const at = '2026-11-28T08:00:00.000Z';
+  const result = requireSnapshot({ data: { data: { rows }, snapshot_at: at, total: rows.length, source: 'bigquery' } });
+  const csv = ledgerCsv(result.data.rows, result);
   assert.equal(csv[0], '\uFEFF');
   const records = parse(csv, { columns: true, bom: true });
   assert.equal(records.length, 107);
@@ -37,9 +31,12 @@ test('H08 exports all filtered pages with BOM, formula escaping and no mislabele
   assert.equal(records[0].vendor_gstin, "' @unsafe");
   assert.equal(records[0].mismatch_type, "'-value");
   assert.equal(records[0].itc_at_risk, '-7');
-  await assert.rejects(fetchLedgerRows(async () => ({ source: 'demo' }), filters, signal), /Demo exports/);
-  await assert.rejects(fetchLedgerRows(async params => ({ data: { ...params, total: 100101, data: [] } }), filters, signal), /Narrow/);
-  console.log('CSV:', records.length, 'rows | offsets', calls.map(call => call.offset), '| escaped:', JSON.stringify(records[0].vendor_name));
+  assert.equal(records[0].snapshot_at, at);
+  assert.equal(records[0].snapshot_total, '107');
+  assert.throws(() => requireSnapshot({ source: 'demo' }), /Demo exports/);
+  assert.throws(() => requireSnapshot({ data: { ...result, total: 108 } }), /incomplete/);
+  console.log('CSV:', records.length, 'rows | snapshot time:', at, '| escaped:', JSON.stringify(records[0].vendor_name));
+
 });
 
 test('H08 PDF embeds the font and report types preserve distinct data', async () => {
