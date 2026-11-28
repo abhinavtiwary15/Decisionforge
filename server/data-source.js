@@ -8,10 +8,14 @@ function tagDemoResponses(req, res, next) {
   res.set('X-DecisionForge-Source', 'demo');
   const json = res.json.bind(res);
   res.json = body => json(Array.isArray(body) ? { source: 'demo', data: body } : { ...body, source: 'demo' });
-  if (req.method === 'POST') {
+  next();
+}
+
+function rejectDemoWrites(req, res, next) {
+  if (demoMode() && req.method === 'POST') {
     return res.status(403).json({ error: 'Changes are disabled in demo mode.', code: 'DEMO_READ_ONLY' });
   }
-  next();
+  return next();
 }
 
 function unavailable(res) {
@@ -44,4 +48,4 @@ function benchmark(req, res) {
   }
 }
 
-module.exports = { demoMode, tagDemoResponses, unavailable, benchmark };
+module.exports = { demoMode, tagDemoResponses, rejectDemoWrites, unavailable, benchmark };

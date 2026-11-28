@@ -26,3 +26,19 @@ test('N05 export uses one query snapshot with time and a verified total', async 
   assert.equal(body.snapshot_at, at);
   assert.equal(body.total, 2);
 });
+
+test('N08 authenticates anonymous demo posts before read-only rejection', async t => {
+  process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'snapshot', [demoClients[0]])]);
+  process.env.DEMO_MODE = 'true';
+  process.env.VERCEL = '1';
+  const server = require('../server/app').createApp().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = 'http://127.0.0.1:' + server.address().port + '/api/clients';
+  const request = { method: 'POST' };
+  const anonymous = await fetch(url, request);
+  const authorized = await fetch(url, authenticated(request));
+  console.log('Demo POST:', anonymous.status, (await anonymous.json()).code, '/', authorized.status, (await authorized.json()).code);
+  assert.equal(anonymous.status, 401);
+  assert.equal(authorized.status, 403);
+});

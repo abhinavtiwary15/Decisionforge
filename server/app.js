@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { buildContent, createAiService, geminiConfigured } = require('../pipeline/aiService.js');
 
-const { demoMode, tagDemoResponses, unavailable, benchmark } = require('./data-source.js');
+const { demoMode, tagDemoResponses, rejectDemoWrites, unavailable, benchmark } = require('./data-source.js');
 
 const { createReadCache, demoIdentity, GSTIN, RISK_ORDER } = require('./read-contract.js');
 const { createAccess, forbidden } = require('./access');
@@ -31,6 +31,7 @@ function createApp() {
   app.use(tagDemoResponses);
   app.use(cors({ origin: process.env.CORS_ORIGIN || false }));
   routes.use(createAccess());
+  routes.use(rejectDemoWrites);
   routes.use(express.json({ limit: '16kb' }));
   const scope = 'client_gstin IN UNNEST(@authorized_clients)';
   const paramsFor = (req, extra = {}) => ({ authorized_clients: req.auth.clients, ...extra });
