@@ -52,6 +52,11 @@ export default function VendorManagement() {
     );
   }
 
+  if (fetchError) return <section>
+    <h1 className="page-title">Vendor Compliance Registry</h1>
+    <p role="alert" className="text-vermillion">Could not load vendor data: {fetchError}</p>
+  </section>;
+
   return (
     <div className="space-y-6 font-sans">
       <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
@@ -62,12 +67,6 @@ export default function VendorManagement() {
           </p>
         </div>
       </div>
-
-      {fetchError && (
-        <div className="bg-paper border border-vermillion border-opacity-40 p-3">
-          <p className="text-xs font-sans font-semibold text-vermillion">Could not load vendor data: {fetchError}</p>
-        </div>
-      )}
 
       {/* Stats */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

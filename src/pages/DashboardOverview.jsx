@@ -294,7 +294,9 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
               </span>
             </div>
 
-            {(!Array.isArray(recentMismatches) || recentMismatches.length === 0) ? (
+             {critical.loading ? <p role="status">Loading critical mismatches…</p> :
+              critical.error ? <p role="alert" className="text-vermillion">Critical mismatches unavailable.</p> :
+              recentMismatches.length === 0 ? (
               <p className="text-xs text-ink-50 italic">No critical mismatches found.</p>
             ) : (
               <div className="space-y-3">

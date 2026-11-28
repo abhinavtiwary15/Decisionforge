@@ -152,7 +152,9 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
                   <td className="p-3 text-right"><div className="h-3 bg-ink-10 w-12 ml-auto"></div></td>
                 </tr>
               ))
-            ) : (!Array.isArray(data) || data.length === 0) ? (
+            ) : fetchError ? (
+              <tr><td colSpan="10" className="p-8 text-center text-vermillion">Reconciliation records unavailable.</td></tr>
+            ) : data.length === 0 ? (
               <tr><td colSpan="10" className="p-8 text-center text-ink-50 font-sans italic">No matching reconciliation records found.</td></tr>
             ) : (
               (Array.isArray(data) ? data : []).map((item) => {
@@ -206,7 +208,7 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
       </div>
 
       {/* Pagination Footer */}
-      <div className="flex justify-between items-center text-xs text-ink-70 font-mono">
+      {!fetchError && !loading && <div className="flex justify-between items-center text-xs text-ink-70 font-mono">
         <div>
           Showing <span className="font-bold">{total > 0 ? offset + 1 : 0}</span> to{' '}
           <span className="font-bold">{Math.min(offset + limit, total)}</span> of{' '}
@@ -222,7 +224,7 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
             NEXT
           </button>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

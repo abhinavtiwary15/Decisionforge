@@ -46,7 +46,7 @@ async function apiFetch(url, signal, options = {}) {
     const res = await fetch(url, { ...options, headers, signal, cache: 'no-store' });
     const body = await res.json().catch(() => null);
     if (res.status === 401 && requestToken === accessToken && !signal?.aborted) window.dispatchEvent(new Event('decisionforge:unauthorized'));
-    if (!res.ok) return { data: null, error: body?.error || `API ${res.status}`, code: body?.code, retryAfter: Number(res.headers.get('Retry-After')) };
+    if (!res.ok) return { data: null, error: body?.error || `API ${res.status}`, status: res.status, code: body?.code, retryAfter: Number(res.headers.get('Retry-After')) };
     const source = body?.source === 'demo' ? 'demo' : null;
     const data = source && Array.isArray(body.data) && !Object.hasOwn(body, 'total') ? body.data : body;
     return { data, error: null, source };

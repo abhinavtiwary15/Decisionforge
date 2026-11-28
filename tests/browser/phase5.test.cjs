@@ -26,6 +26,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   const app = express();
   const requests = [];
   let oldRequestClosed = false;
+  let reconciliationOutage = false;
   const downloads = await fs.mkdtemp(path.join(os.tmpdir(), 'df-browser-downloads-'));
   app.get('/api/session', (req, res) => req.get('Authorization') === 'Bearer browser-test-token'
     ? res.json({ tenant: 'browser-test', imports_enabled: false }) : res.status(401).json({ error: 'Access denied.' }));
@@ -37,6 +38,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   app.get('/api/analytics/risk-by-client', (_, res) => res.json([]));
   app.get('/api/analytics/trend', (req, res) => res.json(req.query.client_gstin === empty ? [] : [{ filing_period: '2025-01' }]));
   app.get('/api/reconciliation', (req, res) => {
+    if (reconciliationOutage) return res.status(503).json({ error: 'Fixture reconciliation outage' });
     const { search, client_gstin, exclude_clean } = req.query;
     const limit = Number(req.query.limit);
     const offset = Number(req.query.offset);
@@ -201,6 +203,16 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   assert.ok(pdf.toString('binary').startsWith('%PDF-'));
   assert.ok(pdf.toString('binary').includes('/FontFile2'));
   if (process.env.DF_PDF_EVIDENCE_PATH) await fs.writeFile(process.env.DF_PDF_EVIDENCE_PATH, pdf);
+  reconciliationOutage = true;
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await visible('Fixture reconciliation outage');
+  const falseEmpty = await page.evaluate(() => document.body.innerText.includes('No critical mismatches found.'));
+  console.log('N06 on reconciliation 503, false critical empty:', falseEmpty);
+  assert.equal(falseEmpty, false);
+  await visible('Critical mismatches unavailable.');
+  await page.evaluate(() => { location.hash = '#/risk'; });
+  await visible('Invoice exposures unavailable.');
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('No high-exposure invoices found.')), false);
   assert.deepEqual(errors, []);
   console.log('Browser Chrome downloads:', csv.length, 'CSV bytes,', pdf.length, 'PDF bytes and embedded font');
 });

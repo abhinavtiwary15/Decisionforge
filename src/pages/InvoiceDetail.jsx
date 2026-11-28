@@ -6,6 +6,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
   const { source } = useAppData();
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [responseStatus, setResponseStatus] = useState(null);
   const [error, setError] = useState(null);
 
   // Communication draft states
@@ -121,8 +122,9 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
       setLoading(true);
       setError(null);
 
-      const { data, error: err } = await api.getReconciliationDetail(reconciliationId, controller.signal);
+      const { data, error: err, status } = await api.getReconciliationDetail(reconciliationId, controller.signal);
       if (controller.signal.aborted) return;
+      setResponseStatus(status);
       if (err) {
         setError(err);
       } else {
@@ -145,7 +147,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
   if (error || !detail) {
     return (
       <div className="bg-paper p-6 border border-ink border-opacity-15 font-sans">
-        <h2 className="section-header">Invoice Record Not Found</h2>
+        <h2 className="section-header">{responseStatus === 404 ? 'Invoice Record Not Found' : 'Invoice Record Unavailable'}</h2>
         <p className="text-sm text-ink-70 mt-2">
           Unable to locate reconciliation matches for the requested invoice.
           {error && <span className="block mt-1 font-mono text-xs text-vermillion">{error}</span>}

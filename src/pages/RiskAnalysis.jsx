@@ -76,7 +76,8 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
           </div>
           
           <div className="flex-1 w-full overflow-x-auto">
-            {sortedClients.length > 0 ? (
+            {contextData.sourceError ? <p role="alert" className="p-4 text-vermillion">Client risk data unavailable.</p> :
+              sortedClients.length > 0 ? (
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="tbl-header">
@@ -118,7 +119,7 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
               <div className="flex justify-between items-baseline mb-2">
                 <h2 className="section-header">Top Invoice Exposures</h2>
                 <span className="font-mono text-[10px] text-ink-65 font-bold">
-                  {sortedReconData.length} Flagged
+                  {!recon.error && `${sortedReconData.length} Flagged`}
                 </span>
               </div>
               <div className="space-y-2.5 my-2">
@@ -146,7 +147,7 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                     </div>
                   );
                 })}
-                {sortedReconData.length === 0 && (
+                {recon.error ? <p role="alert" className="text-vermillion">Invoice exposures unavailable.</p> : sortedReconData.length === 0 && (
                   <p className="text-xs text-ink-50 italic py-4 text-center">No high-exposure invoices found.</p>
                 )}
               </div>
