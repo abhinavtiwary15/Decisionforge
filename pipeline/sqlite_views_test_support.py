@@ -42,6 +42,6 @@ def open_views(purchase, statement):
     sql = (ROOT / "pipeline" / "bigquery_views.sql").read_text(encoding="utf-8")
     sql = sql.replace(DATASET, "").replace("CREATE OR REPLACE VIEW", "CREATE VIEW").replace("r'^", "'^")
     sql = sql.replace("TO_JSON_STRING([", "JSON_ARRAY(").replace("])))) AS reconciliation_id", ")))) AS reconciliation_id")
-    sql = sql.replace("CAST(occurrence_index AS STRING)", "CAST(occurrence_index AS TEXT)")
+    sql = sql.replace(" AS STRING)", " AS TEXT)")
     db.executescript(sql)
     return db

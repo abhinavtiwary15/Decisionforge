@@ -56,8 +56,16 @@ def identity(row, recipient_field):
     return tuple(normalize(row.get(field)) for field in (recipient_field, "vendor_gstin", "invoice_number"))
 
 
-def reconciliation_id(key, occurrence_index):
-    payload = json.dumps([*(part or "" for part in key), str(occurrence_index)], ensure_ascii=False, separators=(",", ":"))
+def reconciliation_id(key, pr_row, statement_row):
+    is_pr = pr_row is not None
+    row = pr_row if is_pr else statement_row
+    side = "PR" if is_pr else "2B"
+    raw_id = str(row.get("invoice_id" if is_pr else "gstr2b_id") or "").strip()
+    ordinal = row.get("source_row_number")
+    source_id = "id:" + raw_id if raw_id else "row:" + (str(ordinal) if ordinal not in (None, "") else "")
+    raw_period = _month(row.get("invoice_date"), "%Y-%m-%d") if is_pr else str(row.get("filing_period") or "").strip()
+    payload = json.dumps(["source-v2", *(part or "" for part in key), side, source_id, raw_period or ""],
+                         ensure_ascii=False, separators=(",", ":"))
     return sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -172,7 +180,7 @@ def score_invoice(pr_row, gstr2b_row, dup_count=1, *, occurrence_index=1):
         explanation = explanations[mismatch]
     return ReconciliationResult(
         invoice, vendor, client, mismatch, float(exposure), risk, explanation,
-        reconciliation_id(key, occurrence_index), occurrence_index, (pr_row or {}).get("invoice_id"),
+        reconciliation_id(key, pr_row, gstr2b_row), occurrence_index, (pr_row or {}).get("invoice_id"),
         (gstr2b_row or {}).get("gstr2b_id"), flag_type=flag,
         taxable_diff=float(taxable_diff) if taxable_diff is not None else None,
         tax_diff=float(abs(itc_variance)) if itc_variance is not None else None,
@@ -211,6 +219,8 @@ def score_dataset(pr_rows, gstr2b_rows):
             results.append(score_invoice(row, counterpart, len(pr_group), occurrence_index=index))
         for index, row in enumerate(b_group[int(paired):], len(pr_group) + 1):
             results.append(score_invoice(None, row, occurrence_index=index))
+    if len({row.reconciliation_id for row in results}) != len(results):
+        raise ValueError("Duplicate source row identity. Provide distinct immutable source row IDs.")
     return results
 
 

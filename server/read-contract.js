@@ -133,7 +133,7 @@ function demoIdentity(rows) {
     const occurrence_index = 1 + (occurrences.get(key) || 0);
     occurrences.set(key, occurrence_index);
     const reconciliation_id = crypto.createHash('sha256')
-      .update(JSON.stringify([...parts, String(occurrence_index)])).digest('hex');
+      .update(JSON.stringify(['source-v2', ...parts, 'PR', 'id:' + row.invoice_id, row.pr_invoice_date?.slice(0, 7) || ''])).digest('hex');
     return { ...row, occurrence_index, reconciliation_id };
   });
 }

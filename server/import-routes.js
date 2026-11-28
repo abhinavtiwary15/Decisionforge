@@ -63,11 +63,11 @@ function multipart(req, res) {
   }));
 }
 
-function recordsWithSource(kind, id, client, records) {
+function recordsWithSource(kind, documentId, client, records) {
   return records.map((row, index) => ({
     ...row,
     [kind === 'pr' ? 'client_gstin' : 'recipient_gstin']: client,
-    [kind === 'pr' ? 'invoice_id' : 'gstr2b_id']: `${id}:${index + 1}`,
+    [kind === 'pr' ? 'invoice_id' : 'gstr2b_id']: `${documentId}:${row.source_row_number ?? index + 1}`,
   }));
 }
 
@@ -194,6 +194,7 @@ function registerImportRoutes(routes, directory, tenant) {
       const extension = inspectedFile(req.file, kind);
       const data = kind === 'gstr2b' ? await python('gstr2b', extension, req.file.buffer) :
         extension === '.csv' ? await javascript('csv', req.file.buffer) : await python('workbook', extension, req.file.buffer);
+      data.source_document_hash = createHash('sha256').update(req.file.buffer).digest('hex');
       let schemaId = null;
       if (kind === 'pr') {
         validateTable(data.headers, data.rows);
@@ -248,7 +249,7 @@ function registerImportRoutes(routes, directory, tenant) {
     const allRows = [...parsed.records, ...parsed.flagged_records].sort((a, b) => a.source_row_number - b.source_row_number);
     const declaredMismatch = parsed.section_summary?.sections.B2B.status === 'mismatch';
     const quarantined = !allRows.length || declaredMismatch;
-    const records = recordsWithSource(row.kind, row.id, row.client, allRows);
+    const records = recordsWithSource(row.kind, staged.source_document_hash || row.id, row.client, allRows);
     const skipped = parsed.section_summary ? Object.values(parsed.section_summary.unsupported_sections).reduce((sum, count) => sum + count, 0) : 0;
     const committed = getStore().commit(row.client, row.id, records, {
       summary: parsed.summary || { total: allRows.length + skipped, clean: parsed.records.length, flagged: parsed.flagged_records.length,

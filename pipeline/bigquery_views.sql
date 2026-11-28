@@ -31,6 +31,7 @@ paired AS (
     COALESCE(p.vendor_key, b.vendor_key) AS vendor_gstin,
     COALESCE(p.invoice_key, b.invoice_key) AS invoice_number,
     p.invoice_id, b.gstr2b_id, p.vendor_name, p.pr_index, b.b_index,
+    p.source_row_number AS pr_source_row_number, b.source_row_number AS b_source_row_number,
     COALESCE(p.dup_count, 0) AS dup_count,
     p.invoice_date AS pr_invoice_date, b.invoice_date AS b_invoice_date,
     p.taxable_value AS pr_taxable_value, b.taxable_value AS b_taxable_value,
@@ -87,7 +88,14 @@ classified AS (
 )
 SELECT
   LOWER(TO_HEX(SHA256(TO_JSON_STRING([
-    COALESCE(client_gstin, ''), COALESCE(vendor_gstin, ''), COALESCE(invoice_number, ''), CAST(occurrence_index AS STRING)
+    'source-v2', COALESCE(client_gstin, ''), COALESCE(vendor_gstin, ''), COALESCE(invoice_number, ''),
+    CASE WHEN pr_index IS NOT NULL THEN 'PR' ELSE '2B' END,
+    CASE
+      WHEN pr_index IS NOT NULL AND NULLIF(TRIM(invoice_id), '') IS NOT NULL THEN 'id:' || TRIM(invoice_id)
+      WHEN pr_index IS NULL AND NULLIF(TRIM(gstr2b_id), '') IS NOT NULL THEN 'id:' || TRIM(gstr2b_id)
+      ELSE 'row:' || COALESCE(CAST(COALESCE(pr_source_row_number, b_source_row_number) AS STRING), '')
+    END,
+    CASE WHEN pr_index IS NOT NULL THEN COALESCE(FORMAT_DATE('%Y-%m', pr_invoice_date), '') ELSE COALESCE(filing_period, '') END
   ])))) AS reconciliation_id,
   occurrence_index, client_gstin, vendor_gstin, invoice_number, invoice_id, gstr2b_id, vendor_name,
   pr_invoice_date, b_invoice_date, pr_taxable_value, b_taxable_value,
