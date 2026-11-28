@@ -104,7 +104,7 @@ def _normalise_date(raw: str | None) -> str | None:
             return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
         except ValueError:
             continue
-    logger.warning("Could not parse date '%s' — keeping as-is.", raw)
+    logger.warning("Could not parse an invoice date.")
     return raw
 
 
@@ -126,7 +126,7 @@ def _normalise_period(raw: str | None) -> str | None:
     # YYYY-MM already
     if re.match(r"^\d{4}-\d{2}$", raw):
         return raw
-    logger.warning("Could not normalise filing period '%s' — keeping as-is.", raw)
+    logger.warning("Could not normalize a filing period.")
     return raw
 
 
@@ -134,12 +134,21 @@ def _safe_float(val, field_name: str, invoice_ref: str, default=0.0):
     if val is None or (isinstance(val, str) and not val.strip()):
         return default
     try:
-        value = float(str(val).replace(",", "").strip())
+        if isinstance(val, bool):
+            raise ValueError("invalid boolean amount")
+        if isinstance(val, str):
+            text = val.strip()
+            decimal = r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)"
+            grouped = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})*,[0-9]{3})(?:[.][0-9]+)?"
+            if not re.fullmatch(decimal, text) and not re.fullmatch(grouped, text):
+                raise ValueError("invalid decimal")
+            val = text.replace(",", "")
+        value = float(val)
         if not isfinite(value):
             raise ValueError("non-finite")
         return value
     except (ValueError, TypeError):
-        logger.warning("Invalid %s on invoice %s.", field_name, invoice_ref)
+        logger.warning("Invalid %s in an invoice row.", field_name)
         return default
 
 
@@ -215,8 +224,7 @@ def _check_required_fields(row: Gstr2bRow, missing_count: list[int]) -> Gstr2bRo
     missing = [f for f in required if row.get(f) in (None, "")]
     if missing:
         logger.warning(
-            "Invoice '%s' is missing required fields: %s",
-            row.get("invoice_number", "<unknown>"),
+            "An invoice row is missing required fields: %s",
             ", ".join(missing),
         )
         missing_count[0] += 1
@@ -389,7 +397,7 @@ def _declared_b2b(metadata):
     return {}
 
 
-def _summarize(summary, rows, unsupported, declared, recipient):
+def _summarize(summary, rows, unsupported, declared, recipient, return_period):
     computed = {"row_count": len(rows)}
     for field in TOTAL_FIELDS:
         if field == "row_count":
@@ -408,7 +416,7 @@ def _summarize(summary, rows, unsupported, declared, recipient):
         warnings.append("Declared B2B totals do not reconcile with parsed rows.")
     section = {"totals": computed, "checks": checks,
                "status": "mismatch" if any(not check["matches"] for check in checks.values()) else "matched" if checks else "not_provided"}
-    result = {"recipient_gstin": recipient, "sections": {"B2B": section},
+    result = {"recipient_gstin": recipient, "return_period": _normalise_period(return_period), "sections": {"B2B": section},
               "unsupported_sections": unsupported, "warnings": warnings}
     if summary is not None:
         summary.update(result)
@@ -473,7 +481,7 @@ def ingest_json(
                           for node in reversed(metadata) if node.get("fp") or node.get("filing_period") or node.get("rtnprd")),
                          filing_period)
     raw_rows = _parse_json_b2b(b2b_list, header_period, recipient)
-    _summarize(summary, raw_rows, unsupported, _declared_b2b(metadata), recipient)
+    _summarize(summary, raw_rows, unsupported, _declared_b2b(metadata), recipient, header_period)
     return _apply_quality_checks(raw_rows, fmt="JSON", matched_path=matched_path)
 
 
@@ -581,7 +589,7 @@ def _worksheet_records(iterator, filing_period):
         taxes, issues = _taxes([get(field) for field, _ in _TAX_FIELDS], number)
         eligibility = _eligible(get("eligibility"))
         explicit = get("itc_available")
-        flag_in_amount = _eligible(explicit) if isinstance(explicit, (str, bool)) else None
+        flag_in_amount = _eligible(explicit) if isinstance(explicit, bool) or (isinstance(explicit, str) and not re.search(r"\d", explicit)) else None
         if flag_in_amount is not None:
             if eligibility is not None and eligibility != flag_in_amount:
                 issues.append("Contradictory eligibility and availability flags.")
@@ -605,7 +613,7 @@ def _worksheet_records(iterator, filing_period):
             "filing_period": _normalise_period(get("filing_period") or filing_period),
         })
     recipient = _recipient(recipients)
-    return rows, declared, recipient
+    return rows, declared, recipient, filing_period
 
 
 def _unsupported_worksheet_count(iterator):
@@ -636,10 +644,10 @@ def ingest_excel(source, filing_period=None, *, summary=None):
             raise ValueError("Multiple B2B worksheets. Upload one B2B sheet per statement.")
         if b2b_sheets or not unsupported:
             name = b2b_sheets[0] if b2b_sheets else names[0]
-            rows, declared, recipient = _worksheet_records(worksheets(name), filing_period)
+            rows, declared, recipient, header_period = _worksheet_records(worksheets(name), filing_period)
         else:
-            rows, declared, recipient = [], {}, None
-    _summarize(summary, rows, unsupported, declared, recipient)
+            rows, declared, recipient, header_period = [], {}, None, None
+    _summarize(summary, rows, unsupported, declared, recipient, header_period)
     return _apply_quality_checks(rows, fmt="Excel")
 
 
@@ -677,7 +685,7 @@ def _apply_quality_checks(
 def _print_summary(
     fmt: str,
     total: int,
-    invalid_gstin: int,
+    quarantined: int,
     missing_fields: int,
     matched_path: str | None,
 ):
@@ -688,9 +696,9 @@ def _print_summary(
     if matched_path:
         print(f"  JSON B2B path matched : {matched_path}")
     print(f"  Total invoices parsed : {total}")
-    print(f"  Invalid GSTIN (flagged): {invalid_gstin}")
+    print(f"  Quarantined records    : {quarantined}")
     print(f"  Missing required fields: {missing_fields}")
-    print(f"  Clean records          : {total - invalid_gstin}")
+    print(f"  Clean records          : {total - quarantined}")
     print(f"{'='*60}\n")
 
 

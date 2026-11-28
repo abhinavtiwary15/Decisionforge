@@ -74,3 +74,8 @@ def test_phase6_gpu_measurement_places_barriers_on_both_sides():
     assert measure(lambda: events.append("run"), lambda: events.append("sync"), clock=clock) == 2
     print("Measurement:", events)
     assert events == ["sync", "clock", "run", "sync", "clock"]
+
+def test_chart_runtime_dependency_is_declared():
+    from pathlib import Path
+    requirements = (Path(__file__).parent / "requirements.txt").read_text(encoding="utf-8")
+    assert any(line.startswith("matplotlib") for line in requirements.splitlines())

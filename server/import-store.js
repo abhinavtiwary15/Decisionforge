@@ -132,7 +132,7 @@ function openImportStore(directory, tenant) {
     db.prepare(`
       UPDATE imports SET status = ?, result_json = ?, error = ?, lease_token = NULL, lease_until = NULL
       WHERE id = ? AND tenant = ? AND lease_token = ? AND status = 'reconciling'
-    `).run(error ? 'failed' : 'completed', result === null ? null : JSON.stringify(result), error, id, tenant, lease);
+    `).run(error ? 'failed' : 'completed', result === null ? null : JSON.stringify({ ...result, scored_at: new Date().toISOString() }), error, id, tenant, lease);
   }
 
   function completedRows(clients) {
@@ -143,9 +143,12 @@ function openImportStore(directory, tenant) {
       WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
         AND filing_period IS NOT NULL AND status = 'completed'
     ) WHERE version = 1 ORDER BY filing_period`)
-      .all(tenant, JSON.stringify(clients)).flatMap(run => decode(run.result_json).rows.map(row => ({
-        ...row, local_filing_period: run.filing_period, data_source: 'imported_locally',
-      })));
+      .all(tenant, JSON.stringify(clients)).flatMap(run => {
+        const result = decode(run.result_json);
+        return result.rows.map(row => ({
+          ...row, scored_at: result.scored_at ?? null, local_filing_period: run.filing_period, data_source: 'imported_locally',
+        }));
+      });
   }
 
   function qualityFlags(clients) {
@@ -156,7 +159,10 @@ function openImportStore(directory, tenant) {
       .all(tenant, JSON.stringify(clients)).map(row => decode(row.item));
   }
 
-  return { get, prune, stage, mapping, saveMapping, commit, reconciliationFor, claim, finish, qualityFlags, completedRows, close: () => db.close() };
+  return { get, prune, stage, mapping, saveMapping, commit, reconciliationFor, claim, finish, qualityFlags, completedRows,
+    qualitySnapshot: clients => transaction(() => [...qualityFlags(clients), ...completedRows(clients)
+      .filter(row => row.flag_type).map(row => ({ ...row, source: row.gstin_source }))]),
+    close: () => db.close() };
 }
 
 function publicImport(row) {

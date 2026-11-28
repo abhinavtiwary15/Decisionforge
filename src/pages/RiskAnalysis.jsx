@@ -119,7 +119,7 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
               <div className="flex justify-between items-baseline mb-2">
                 <h2 className="section-header">Top Invoice Exposures</h2>
                 <span className="font-mono text-[10px] text-ink-65 font-bold">
-                  {!recon.error && `${sortedReconData.length} Flagged`}
+                  {!recon.error && `${sortedReconData.length} with exposure in ${reconciliationData.length} loaded records`}
                 </span>
               </div>
               <div className="space-y-2.5 my-2">
@@ -129,9 +129,9 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                   const risk      = safeStr(item.risk_label);
                   const atRisk    = safeFloat(item.itc_at_risk);
                   return (
-                    <div key={item.reconciliation_id}
+                    <button type="button" data-invoice-drilldown key={item.reconciliation_id}
                       onClick={() => { setSelectedInvoice({ reconciliation_id: item.reconciliation_id }); setCurrentPage('invoice'); }}
-                      className="flex justify-between items-center pb-2 border-b border-ink border-opacity-10 card-hover p-1 transition-colors cursor-pointer">
+                      className="flex w-full text-left justify-between items-center pb-2 border-b border-ink border-opacity-10 card-hover p-1 transition-colors">
                       <div className="overflow-hidden">
                         <p className="font-mono text-xs font-semibold text-ink">{invNum}</p>
                         <p className="text-[10px] text-ink-55 truncate max-w-[170px]">{vendName}</p>
@@ -144,7 +144,7 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
                           {risk}
                         </span>
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
                 {recon.error ? <p role="alert" className="text-vermillion">Invoice exposures unavailable.</p> : sortedReconData.length === 0 && (

@@ -151,6 +151,13 @@ test('C01 C04 staged import, scoped atomic mapping, committed rows and results s
     assert.equal(snapshot.body.data.rows[0].reconciliation_id, ledger.body.data[0].reconciliation_id);
     assert.equal((await server.request('/reconciliation?source=local&client_gstin=' + otherClient)).body.total, 0);
 
+    const detail = await server.request('/reconciliation/detail?reconciliation_id=' + ledger.body.data[0].reconciliation_id);
+    console.log('Local detail scored_at:', detail.body.scored_at);
+    assert.equal(detail.status, 200);
+    assert.ok(Number.isFinite(Date.parse(detail.body.scored_at)));
+    assert.equal((await server.request('/reconciliation/detail?reconciliation_id=' + ledger.body.data[0].reconciliation_id)).body.scored_at,
+      detail.body.scored_at);
+
     const declaredMismatch = { ...b2b, totals: { b2b: { itc_available: 181 } } };
     const mismatch = await upload(server, 'mismatch.json', 'application/json', JSON.stringify(declaredMismatch), 'gstr2b');
     assert.equal(mismatch.body.section_summary.sections.B2B.status, 'mismatch');

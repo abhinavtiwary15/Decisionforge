@@ -101,6 +101,12 @@ def test_synthetic_generation_and_staging_preflight(tmp_path):
                              "--dataset", "fixture_staging", "--pr", "data/purchase_register_37.csv",
                              "--gstr2b", "data/gstr2b_37.csv"],
                             cwd=tmp_path, check=True, capture_output=True, text=True)
-    assert result.stdout.strip() == "Validated both CSV headers. No load jobs submitted."
+    with (tmp_path / "data/purchase_register_37.csv").open(newline="", encoding="utf-8") as file:
+        purchase_count = sum(1 for _ in csv.DictReader(file))
+    assert result.stdout.splitlines() == [
+        f"purchase_register_raw: {purchase_count} CSV rows validated.",
+        f"gstr2b_raw: {len(rows)} CSV rows validated.",
+        "Validated both CSV files. No load jobs submitted.",
+    ]
     print(generator.stdout.strip())
     print(result.stdout.strip())

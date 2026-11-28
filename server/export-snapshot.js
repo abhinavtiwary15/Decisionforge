@@ -15,7 +15,7 @@ function snapshotPayload(type, rows, snapshot_at, source = 'bigquery') {
       const client = clients.get(row.client_gstin) || {
         client_gstin: row.client_gstin, total_invoices: 0, risk_count: 0, total_itc_at_risk: 0,
       };
-      const period = row.filing_period || 'No GSTR-2B period';
+      const period = row.local_filing_period || row.filing_period || 'No GSTR-2B period';
       const bucket = trend.get(period) || { filing_period: period, mismatch_count: 0, total_itc_at_risk: 0 };
       total += count;
       client.total_invoices += count;

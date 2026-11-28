@@ -6,9 +6,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = "decisionforge-501312.gst_notices."
 PR_FIELDS = ("invoice_id", "client_gstin", "vendor_gstin", "vendor_name", "invoice_number", "invoice_date",
-             "taxable_value", "cgst", "sgst", "igst", "total_itc_claimed", "source_row_number")
+             "taxable_value", "cgst", "sgst", "igst", "total_itc_claimed", "source_row_number", "scored_at")
 B_FIELDS = ("gstr2b_id", "recipient_gstin", "vendor_gstin", "invoice_number", "invoice_date",
-            "taxable_value", "cgst", "sgst", "igst", "itc_available", "filing_period", "source_row_number")
+            "taxable_value", "cgst", "sgst", "igst", "itc_available", "filing_period", "source_row_number", "scored_at")
 MONEY = {"taxable_value", "cgst", "sgst", "igst", "total_itc_claimed", "itc_available"}
 
 

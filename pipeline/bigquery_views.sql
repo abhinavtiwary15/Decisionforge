@@ -32,6 +32,7 @@ paired AS (
     COALESCE(p.invoice_key, b.invoice_key) AS invoice_number,
     p.invoice_id, b.gstr2b_id, p.vendor_name, p.pr_index, b.b_index,
     p.source_row_number AS pr_source_row_number, b.source_row_number AS b_source_row_number,
+    CASE WHEN p.pr_index IS NOT NULL THEN p.scored_at ELSE b.scored_at END AS scored_at,
     COALESCE(p.dup_count, 0) AS dup_count,
     p.invoice_date AS pr_invoice_date, b.invoice_date AS b_invoice_date,
     p.taxable_value AS pr_taxable_value, b.taxable_value AS b_taxable_value,
@@ -98,7 +99,7 @@ SELECT
     CASE WHEN pr_index IS NOT NULL THEN COALESCE(FORMAT_DATE('%Y-%m', pr_invoice_date), '') ELSE COALESCE(filing_period, '') END
   ])))) AS reconciliation_id,
   occurrence_index, client_gstin, vendor_gstin, invoice_number, invoice_id, gstr2b_id, vendor_name,
-  pr_invoice_date, b_invoice_date, pr_taxable_value, b_taxable_value,
+  pr_invoice_date, b_invoice_date, pr_taxable_value, b_taxable_value, scored_at,
   pr_cgst, b_cgst, pr_sgst, b_sgst, pr_igst, b_igst, pr_total_itc_claimed, b_itc_available, filing_period,
   dup_count, taxable_diff, ABS(itc_variance) AS tax_diff, itc_variance, mismatch_type,
   flag_type, flag_type IS NOT NULL AS is_data_quality_flag,

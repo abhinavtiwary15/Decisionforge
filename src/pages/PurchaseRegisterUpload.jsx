@@ -191,6 +191,8 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
           <input type="month" className={inputClass} value={period} onChange={event => setPeriod(event.target.value)} />
         </label>}
         {job?.filing_period && <p>Filing period: {job.filing_period}</p>}
+        {job?.status === 'awaiting_counterpart' && !job.filing_period &&
+          <p role="status">Filing period unresolved. Re-stage the file with a verified period to reconcile it.</p>}
         {job && (
           <section className="space-y-4 border border-ink/20 bg-paper p-4">
             <p role="status" className="font-semibold">{STATUS[job.status]}</p>

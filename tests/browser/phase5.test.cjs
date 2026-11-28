@@ -29,7 +29,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   let reconciliationOutage = false;
   const downloads = await fs.mkdtemp(path.join(os.tmpdir(), 'df-browser-downloads-'));
   app.get('/api/session', (req, res) => req.get('Authorization') === 'Bearer browser-test-token'
-    ? res.json({ tenant: 'browser-test', imports_enabled: false }) : res.status(401).json({ error: 'Access denied.' }));
+    ? res.json({ tenant: 'browser-test', imports_enabled: true, clients: [client, empty] }) : res.status(401).json({ error: 'Access denied.' }));
   app.get('/api/health', (_, res) => res.json({ status: 'ok' }));
   app.get('/api/clients', (_, res) => res.json([client, empty].map(client_gstin => ({ client_gstin }))));
   app.get('/api/benchmark', (_, res) => res.json([]));
@@ -40,6 +40,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   app.get('/api/reconciliation', (req, res) => {
     if (reconciliationOutage) return res.status(503).json({ error: 'Fixture reconciliation outage' });
     const { search, client_gstin, exclude_clean } = req.query;
+    if (req.query.source === 'local') return res.json({ ...pageAt([invoice]), total: 1, source: 'imported_locally' });
     const limit = Number(req.query.limit);
     const offset = Number(req.query.offset);
     requests.push({ search, client_gstin, limit, offset });
@@ -54,6 +55,10 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
     res.json(pageAt(rowList.slice(offset, offset + limit), offset, limit));
   });
   app.get('/api/exports', (req, res) => {
+    if (req.query.source === 'local' && req.query.type === 'summary') {
+      return res.json({ snapshot_at: '2026-11-28T08:00:00.000Z', total: 1, source: 'imported_locally',
+        data: { clients: [{ client_gstin: client, total_invoices: 1, total_itc_at_risk: 100 }], trend: [], distribution: [] } });
+    }
     const rows = req.query.type === 'detailed' ? [invoice] : rowList;
     res.json({ snapshot_at: '2026-11-28T08:00:00.000Z', total: rows.length, source: 'bigquery', data: { rows } });
   });
@@ -203,6 +208,22 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   assert.ok(pdf.toString('binary').startsWith('%PDF-'));
   assert.ok(pdf.toString('binary').includes('/FontFile2'));
   if (process.env.DF_PDF_EVIDENCE_PATH) await fs.writeFile(process.env.DF_PDF_EVIDENCE_PATH, pdf);
+  await page.select('main select', 'local');
+  await visible('Reports & Analytics · Imported locally');
+  await visible('1 classified invoices');
+  console.log('Local reports source appeared with one classified invoice.');
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await visible('GST Reconciliation Console');
+  const clientLabel = await page.$eval('main select', element => [...element.labels].map(label => label.textContent.trim()).join(' '));
+  console.log('Dashboard Client accessible label:', JSON.stringify(clientLabel));
+  assert.equal(clientLabel.replace(/:$/, ''), 'Client');
+  await page.evaluate(() => { location.hash = '#/risk'; });
+  await visible('with exposure in 50 loaded records');
+  const drilldown = await page.waitForSelector('button[data-invoice-drilldown]');
+  await drilldown.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => location.hash.startsWith('#/invoice/'));
+  console.log('Risk drilldown handled keyboard Enter.');
   reconciliationOutage = true;
   await page.evaluate(() => { location.hash = '#/dashboard'; });
   await visible('Fixture reconciliation outage');

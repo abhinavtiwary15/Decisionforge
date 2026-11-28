@@ -172,6 +172,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
   const prTotalItc       = safeFloat(detail.pr_total_itc_claimed);
   const bItcAvailable    = safeFloat(detail.b_itc_available);
   const itcAtRisk        = safeFloat(detail.itc_at_risk);
+  const scoredAt = typeof detail.scored_at === 'string' && Number.isFinite(Date.parse(detail.scored_at)) ? detail.scored_at : null;
   const itcVariance = detail.itc_variance == null ? null : safeFloat(detail.itc_variance);
   const invoiceNumber    = safeStr(detail.invoice_number);
   const vendorName       = safeStr(detail.vendor_name) || 'UNKNOWN';
@@ -215,6 +216,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
         </div>
       </div>
 
+      {scoredAt && <p className="text-sm">Audit scored <time dateTime={scoredAt}>{scoredAt}</time></p>}
       {itcVariance !== null && <p className="text-sm">ITC variance (PR minus 2B) · ₹{itcVariance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</p>}
 
       <div className="relative bg-paper p-6 border border-ink border-opacity-15 min-h-[380px] overflow-hidden">

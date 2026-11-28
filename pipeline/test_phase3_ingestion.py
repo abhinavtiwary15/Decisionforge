@@ -141,3 +141,21 @@ def test_phase6_quarantines_original_180_180_90_cases():
     assert "eligibility" in flags[0]["flag_detail"].lower()
     assert "eligibility" in flags[1]["flag_detail"].lower()
     assert "sgst" in flags[2]["flag_detail"].lower()
+
+
+def test_phase6_cli_warning_omits_invoice_reference(caplog):
+    from pipeline.ingest_gstr2b import _safe_float, _check_required_fields
+    _safe_float("bad", "cgst", "SENSITIVE-INVOICE-FIXTURE", None)
+    _check_required_fields({"invoice_number": "SENSITIVE-INVOICE-FIXTURE"}, [0])
+    print("Warnings contain invoice reference:", "SENSITIVE-INVOICE-FIXTURE" in caplog.text)
+    assert "SENSITIVE-INVOICE-FIXTURE" not in caplog.text
+    assert "Invalid cgst" in caplog.text
+
+def test_phase6_statement_summary_preserves_its_root_period():
+    summary = {}
+    data = {"gstin": CLIENT, "fp": "032026", "b2b": [{"ctin": VENDOR, "inv": [
+        {"inum": "PERIOD", "idt": "2026-02-10", "fp": "022026", "txval": 100, "itc_available": 18},
+    ]}]}
+    rows, _ = ingest_json(data, summary=summary)
+    print("Statement return period:", summary.get("return_period"), "| row filing period:", rows[0]["filing_period"])
+    assert summary.get("return_period") == "2026-03"

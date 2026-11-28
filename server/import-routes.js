@@ -236,10 +236,11 @@ function registerImportRoutes(routes, directory, tenant) {
     }
     const periods = new Set(rows.map(row => kind === 'pr' ? row.invoice_date?.slice(0, 7) : row.filing_period));
     if (kind === 'pr' && requested) return requested;
-    if (kind === 'gstr2b' && requested && (periods.size !== 1 || !periods.has(requested))) {
+    const declared = kind === 'gstr2b' ? parsed.section_summary.return_period : null;
+    const period = declared || (periods.size === 1 ? [...periods][0] : null);
+    if (kind === 'gstr2b' && requested && requested !== period) {
       throw new ImportError('The requested period does not match the statement period.', 422);
     }
-    const period = periods.size === 1 ? [...periods][0] : null;
     return typeof period === 'string' && PERIOD.test(period) ? period : null;
   }
 
@@ -337,6 +338,12 @@ function registerImportRoutes(routes, directory, tenant) {
       if (!clients) return null;
       if (!store && !existsSync(path.join(directory, 'imports.sqlite'))) return [];
       return getStore().completedRows(clients);
+    },
+    qualitySnapshot(req) {
+      const clients = localScope(req);
+      if (!clients) return null;
+      if (!store && !existsSync(path.join(directory, 'imports.sqlite'))) return [];
+      return getStore().qualitySnapshot(clients);
     },
     qualityFlags(req) {
       const clients = localScope(req);

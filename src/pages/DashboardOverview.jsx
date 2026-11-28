@@ -100,12 +100,12 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
-            <span className="text-[11px] font-sans text-ink-60 uppercase font-bold">Client:</span>
+            <label htmlFor="dashboard-client" className="text-[11px] font-sans text-ink-60 uppercase font-bold">Client:</label>
             <select
+              id="dashboard-client"
               value={selectedClient}
               onChange={(e) => setSelectedClient(e.target.value)}
               className="bg-paper border border-ink border-opacity-30 text-ink text-xs px-2 py-1.5 font-mono focus:outline-none"
-              aria-label="Filter Dashboard by Client"
             >
               <option value="">All Clients ({clients.length})</option>
               {clients.map(c => (

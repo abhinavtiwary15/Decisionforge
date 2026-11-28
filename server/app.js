@@ -353,10 +353,9 @@ function createApp() {
     if (demoMode()) return res.status(403).json({ error: 'Demo exports are disabled.' });
     if (!type) return res.status(400).json({ error: 'An export type is required.' });
     if (req.inputs.source === 'local') {
-      const records = imports.completedRows(req);
+      const records = type === 'quality' ? imports.qualitySnapshot(req) : imports.completedRows(req);
       if (!records) return forbidden(res);
-      const rows = type === 'quality' ? [...imports.qualityFlags(req), ...records.filter(row => row.flag_type)
-        .map(row => ({ ...row, source: row.gstin_source }))] : filterLocalRows(records, req.inputs);
+      const rows = type === 'quality' ? records : filterLocalRows(records, req.inputs);
       return sendSnapshot(res, type, rows, new Date().toISOString(), 'imported_locally');
     }
     const bq = getBigQueryClient();
