@@ -232,7 +232,7 @@ function createApp() {
     }
   }
 
-  routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, imports_enabled:
+  routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, clients: req.auth.clients, imports_enabled:
     !process.env.VERCEL && !demoMode() && req.auth.tenant === (process.env.DECISIONFORGE_TENANT || 'local') }));
 
   routes.get('/health', (req, res) => res.json({ status: 'ok', imports_enabled: !process.env.VERCEL && !demoMode() }));
@@ -338,10 +338,27 @@ function createApp() {
     return { where: `WHERE ${filters.join(' AND ')}`, params };
   }
 
+  function filterLocalRows(rows, { risk_label, mismatch_type, search, exclude_clean, type }) {
+    return rows.filter(row => row.risk_label &&
+      (!risk_label || row.risk_label === risk_label) &&
+      (!mismatch_type || row.mismatch_type === mismatch_type) &&
+      (!(exclude_clean || type === 'detailed') || row.mismatch_type !== 'CLEAN_MATCH') &&
+      (!search || [row.invoice_number, row.vendor_gstin, row.vendor_name].some(value => value?.toLowerCase().includes(search))))
+      .sort((a, b) => RISK_ORDER.indexOf(a.risk_label) - RISK_ORDER.indexOf(b.risk_label) ||
+        b.itc_at_risk - a.itc_at_risk || a.reconciliation_id.localeCompare(b.reconciliation_id));
+  }
+
   routes.get('/exports', async (req, res) => {
     const { type } = req.inputs;
     if (demoMode()) return res.status(403).json({ error: 'Demo exports are disabled.' });
     if (!type) return res.status(400).json({ error: 'An export type is required.' });
+    if (req.inputs.source === 'local') {
+      const records = imports.completedRows(req);
+      if (!records) return forbidden(res);
+      const rows = type === 'quality' ? [...imports.qualityFlags(req), ...records.filter(row => row.flag_type)
+        .map(row => ({ ...row, source: row.gstin_source }))] : filterLocalRows(records, req.inputs);
+      return sendSnapshot(res, type, rows, new Date().toISOString(), 'imported_locally');
+    }
     const bq = getBigQueryClient();
     if (!bq) return unavailable(res);
     const { where, params } = reconciliationFilter(req);
@@ -379,6 +396,13 @@ function createApp() {
 
   routes.get('/reconciliation', async (req, res) => {
     const { client_gstin, risk_label, mismatch_type, limit, offset, search, exclude_clean } = req.inputs;
+    if (req.inputs.source === 'local') {
+      const records = imports.completedRows(req);
+      if (!records) return forbidden(res);
+      const matching = filterLocalRows(records, req.inputs);
+      return res.json({ data: matching.slice(offset, offset + limit).map(withExplanation),
+        total: matching.length, limit, offset, source: 'imported_locally' });
+    }
     if (demoMode()) {
       const matching = fixtures(req, MOCK_RECONCILIATION).filter(row =>
         (!client_gstin || row.client_gstin === client_gstin) &&
@@ -413,6 +437,8 @@ function createApp() {
 
   async function findInvoice(req, reconciliation_id) {
     if (demoMode()) return fixtures(req, MOCK_RECONCILIATION).find(row => row.reconciliation_id === reconciliation_id);
+    const local = imports.completedRows(req)?.find(row => row.reconciliation_id === reconciliation_id && row.risk_label);
+    if (local) return local;
     const bq = getBigQueryClient();
     if (!bq) throw new Error('BigQuery is not configured.');
     const [rows] = await readQuery(bq, {

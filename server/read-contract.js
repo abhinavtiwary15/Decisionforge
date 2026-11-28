@@ -41,6 +41,7 @@ function pageQuery(query) {
     mismatch_type: choice(query.mismatch_type, MISMATCH_TYPES, 'mismatch_type'),
     limit: Math.min(integer(query.limit, 25, 1, 'limit'), PAGE_LIMIT),
     offset,
+    source: choice(query.source, ['bigquery', 'local'], 'source', 'bigquery'),
     search: query.search?.trim().toLowerCase() || undefined,
     exclude_clean: choice(query.exclude_clean, ['true', 'false'], 'exclude_clean') === 'true',
   };
@@ -105,7 +106,7 @@ function createReadCache(demoMode) {
       if (req.method === 'HEAD') return next();
 
       // These endpoints must verify the current row before checking rendered text.
-      if (route === '/reconciliation/detail' || route === '/communication/draft' || route === '/data-quality' || route === '/exports') {
+      if (route === '/reconciliation/detail' || route === '/communication/draft' || route === '/data-quality' || route === '/exports' || req.inputs.source === 'local') {
         res.set('Cache-Control', 'no-store');
         return next();
       }

@@ -7,14 +7,16 @@ import { useAppData } from '../AppDataContext';
 export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoice }) {
   const contextData = useAppData();
 
-  const clients = contextData?.clients || [];
+  const [dataSource, setDataSource] = useState('bigquery');
+  const clients = dataSource === 'local' ? (contextData.session.clients || []).map(client_gstin => ({ client_gstin })) :
+    contextData?.clients || [];
   const [selectedClient, setSelectedClient] = useState('');
   const [selectedRisk, setSelectedRisk] = useState('');
   const [selectedMismatch, setSelectedMismatch] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [offset, setOffset] = useState(0);
   const limit = 25;
-  const filters = { client_gstin: selectedClient, risk_label: selectedRisk, mismatch_type: selectedMismatch, search: searchQuery };
+  const filters = { client_gstin: selectedClient, risk_label: selectedRisk, mismatch_type: selectedMismatch, search: searchQuery, source: dataSource };
   const filterKey = JSON.stringify(filters);
   const { data: page, error: fetchError, loading, source } = useScopedData(
     JSON.stringify([filterKey, offset]), signal => api.getReconciliation({ ...filters, limit, offset }, signal));
@@ -57,7 +59,7 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
           </p>
         </div>
         <button type="button" className="bg-brass text-ink px-4 py-2 text-xs font-semibold disabled:opacity-50"
-          disabled={contextData?.source !== 'live' || source === 'demo' || !total || loading || Boolean(fetchError) ||
+          disabled={(contextData?.source !== 'live' && dataSource !== 'local') || source === 'demo' || !total || loading || Boolean(fetchError) ||
             (exportResult?.filterKey === filterKey && exportResult.busy)}
           onClick={exportLedger}>Export filtered CSV</button>
       </div>
@@ -69,6 +71,18 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
         </div>
       )}
 
+      {contextData.session.imports_enabled && <label className="block">
+        <span className="label-caps">Ledger source</span>
+        <select className="ml-2 bg-paper border border-ink/35 p-1" value={dataSource} onChange={event => {
+          setDataSource(event.target.value);
+          setSelectedClient('');
+          setOffset(0);
+        }}>
+          <option value="bigquery">BigQuery</option>
+          <option value="local">Imported locally</option>
+        </select>
+        <span className="ml-2 text-xs">The selected source is used for the ledger and CSV.</span>
+      </label>}
       {/* Filters Strip */}
       <div className="bg-paper p-4 border border-ink border-opacity-15 grid grid-cols-1 md:grid-cols-5 gap-4">
         <div className="flex flex-col gap-1">

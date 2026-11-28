@@ -326,11 +326,21 @@ function registerImportRoutes(routes, directory, tenant) {
     }
   }, 5000);
   timer.unref();
+  function localScope(req) {
+    if (process.env.VERCEL || process.env.DEMO_MODE === 'true' || req.auth.tenant !== tenant) return null;
+    return req.inputs?.client_gstin ? [req.inputs.client_gstin] : req.auth.clients;
+  }
+
   return {
+    completedRows(req) {
+      const clients = localScope(req);
+      if (!clients) return null;
+      if (!store && !existsSync(path.join(directory, 'imports.sqlite'))) return [];
+      return getStore().completedRows(clients);
+    },
     qualityFlags(req) {
-      if (process.env.VERCEL || process.env.DEMO_MODE === 'true' || req.auth.tenant !== tenant ||
-          (!store && !existsSync(path.join(directory, 'imports.sqlite')))) return [];
-      const clients = req.inputs?.client_gstin ? [req.inputs.client_gstin] : req.auth.clients;
+      const clients = localScope(req);
+      if (!clients || (!store && !existsSync(path.join(directory, 'imports.sqlite')))) return [];
       return getStore().qualityFlags(clients);
     },
   };

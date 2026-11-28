@@ -135,6 +135,19 @@ function openImportStore(directory, tenant) {
     `).run(error ? 'failed' : 'completed', result === null ? null : JSON.stringify(result), error, id, tenant, lease);
   }
 
+  function completedRows(clients) {
+    return db.prepare(`SELECT result_json, filing_period FROM (
+      SELECT result_json, filing_period, ROW_NUMBER() OVER (
+        PARTITION BY client, filing_period ORDER BY committed_at DESC, rowid DESC
+      ) AS version FROM imports
+      WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
+        AND filing_period IS NOT NULL AND status = 'completed'
+    ) WHERE version = 1 ORDER BY filing_period`)
+      .all(tenant, JSON.stringify(clients)).flatMap(run => decode(run.result_json).rows.map(row => ({
+        ...row, local_filing_period: run.filing_period, data_source: 'imported_locally',
+      })));
+  }
+
   function qualityFlags(clients) {
     return db.prepare(`SELECT flag.value AS item FROM imports
       JOIN json_each(imports.report_json, '$.quality_flags') AS flag
@@ -143,7 +156,7 @@ function openImportStore(directory, tenant) {
       .all(tenant, JSON.stringify(clients)).map(row => decode(row.item));
   }
 
-  return { get, prune, stage, mapping, saveMapping, commit, reconciliationFor, claim, finish, qualityFlags, close: () => db.close() };
+  return { get, prune, stage, mapping, saveMapping, commit, reconciliationFor, claim, finish, qualityFlags, completedRows, close: () => db.close() };
 }
 
 function publicImport(row) {

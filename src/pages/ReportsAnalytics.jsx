@@ -40,6 +40,78 @@ function CustomTooltip({ active, payload, label, currency }) {
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 export default function ReportsAnalytics() {
+  const context = useAppData();
+  const [dataSource, setDataSource] = useState('bigquery');
+  return <>
+    {context.session.imports_enabled && <label className="block mb-4">
+      <span className="label-caps">Reports source</span>
+      <select className="ml-2 bg-paper border border-ink/35 p-1" value={dataSource} onChange={event => setDataSource(event.target.value)}>
+        <option value="bigquery">BigQuery</option>
+        <option value="local">Imported locally</option>
+      </select>
+    </label>}
+    {dataSource === 'local' ? <LocalReports context={context} /> : <CloudReports />}
+  </>;
+}
+
+function LocalReports({ context }) {
+  const [client, setClient] = useState('');
+  const [type, setType] = useState('summary');
+  const [feedback, setFeedback] = useState(null);
+  const request = useRef(null);
+  const result = useScopedData(client, signal => api.getExportSnapshot({ type: 'summary', source: 'local', client_gstin: client }, signal));
+  useEffect(() => () => request.current?.abort(), [client, type]);
+
+  async function exportPdf(event) {
+    event.preventDefault();
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
+    setFeedback({ busy: true });
+    try {
+      const snapshot = requireSnapshot(await api.getExportSnapshot({ type, source: 'local', client_gstin: client }, signal));
+      const pdf = await renderReport({ type, client, profile: context.profile, data: snapshot.data, snapshot }, signal);
+      if (!signal.aborted) {
+        downloadFile(pdf, `DecisionForge_local_${type}.pdf`);
+        setFeedback(null);
+      }
+    } catch (error) {
+      if (!signal.aborted) setFeedback({ error: error.message });
+    }
+  }
+
+  return <section className="space-y-4">
+    <h1 className="page-title">Reports &amp; Analytics · Imported locally</h1>
+    <p>These reports use completed local runs for the selected client. BigQuery is a separate source.</p>
+    <label className="block">Client <select value={client} onChange={event => { setFeedback(null); setClient(event.target.value); }}>
+      <option value="">All authorized clients</option>
+      {(context.session.clients || []).map(gstin => <option key={gstin} value={gstin}>{gstin}</option>)}
+    </select></label>
+    {result.loading ? <p role="status">Loading local reconciliation…</p> :
+      result.error ? <p role="alert">Local reconciliation unavailable. {result.error}</p> :
+      result.data?.total ? <div className="space-y-2">
+        <p>{result.data.total} classified invoices · Snapshot {result.data.snapshot_at}</p>
+        <ul>{result.data.data.clients.map(row => <li key={row.client_gstin}>
+          {row.client_gstin} · {row.total_invoices} invoices · {INR(row.total_itc_at_risk)} at risk
+        </li>)}</ul>
+      </div> : <p>No classified invoices in completed local runs for this scope.</p>}
+    <form className="space-x-3" onSubmit={exportPdf}>
+      <label>PDF report <select value={type} onChange={event => { setFeedback(null); setType(event.target.value); }}>
+        <option value="summary">Summary risk report</option>
+        <option value="detailed">Detailed mismatch audit log</option>
+        <option value="compliance">Vendor compliance assessment</option>
+        <option value="quality">Data quality defect list</option>
+      </select></label>
+      <button className="bg-brass text-ink px-4 py-2" disabled={feedback?.busy || result.loading || Boolean(result.error)}>
+        {feedback?.busy ? 'Generating…' : 'Generate PDF'}
+      </button>
+    </form>
+    {feedback?.error && <p role="alert">{feedback.error}</p>}
+  </section>;
+}
+
+function CloudReports() {
   const contextData = useAppData();
 
   const benchmarkData = benchmarkSeries(contextData.benchmark || []);

@@ -77,6 +77,7 @@ export const api = {
     if (params.risk_label)   q.set('risk_label',   params.risk_label);
     if (params.mismatch_type) q.set('mismatch_type', params.mismatch_type);
     if (params.search)       q.set('search',        params.search);
+    if (params.source)       q.set('source',        params.source);
     if (params.exclude_clean) q.set('exclude_clean', String(params.exclude_clean));
     q.set('limit',  String(params.limit  ?? 25));
     q.set('offset', String(params.offset ?? 0));

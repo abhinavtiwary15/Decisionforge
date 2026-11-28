@@ -27,7 +27,20 @@ def run(action, filename):
     if action == "reconcile":
         with open(filename, encoding="utf-8") as stream:
             data = json.load(stream)
-        return [asdict(row) for row in score_dataset(data["pr"], data["gstr2b"])]
+        purchase = {row.get("invoice_id"): row for row in data["pr"]}
+        statements = {row.get("gstr2b_id"): row for row in data["gstr2b"]}
+        output = []
+        for row in score_dataset(data["pr"], data["gstr2b"]):
+            pr = purchase.get(row.invoice_id, {}) if row.invoice_id else {}
+            statement = statements.get(row.gstr2b_id, {}) if row.gstr2b_id else {}
+            fields = {f"{prefix}_{field}": source.get(field) for prefix, source in (("pr", pr), ("b", statement))
+                      for field in ("invoice_date", "taxable_value", "cgst", "sgst", "igst")}
+            output.append(asdict(row) | fields | {
+                "vendor_name": pr.get("vendor_name") or statement.get("vendor_name"),
+                "pr_total_itc_claimed": pr.get("total_itc_claimed"), "b_itc_available": statement.get("itc_available"),
+                "filing_period": statement.get("filing_period"),
+            })
+        return output
     raise ValueError("Unknown worker action.")
 
 

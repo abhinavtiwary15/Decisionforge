@@ -137,6 +137,20 @@ test('C01 C04 staged import, scoped atomic mapping, committed rows and results s
     console.log('Committed PR:', committed.status, committed.body.status,
       '| 2B:', queued.body.status, '→', completed.status, '| restarted results:', results.status, results.body.data[0].mismatch_type);
 
+    const ledger = await server.request('/reconciliation?source=local&client_gstin=' + client);
+    const report = await server.request('/exports?type=summary&source=local&client_gstin=' + client);
+    const snapshot = await server.request('/exports?type=ledger&source=local&client_gstin=' + client);
+    console.log('Imported locally ledger/report/export:', ledger.status, report.status, snapshot.status);
+    assert.equal(ledger.status, 200);
+    assert.equal(ledger.body.source, 'imported_locally');
+    assert.equal(ledger.body.data[0].invoice_number, 'INV-1');
+    assert.equal(report.status, 200);
+    assert.equal(report.body.total, 1);
+    assert.equal(snapshot.status, 200);
+    assert.equal(snapshot.body.source, 'imported_locally');
+    assert.equal(snapshot.body.data.rows[0].reconciliation_id, ledger.body.data[0].reconciliation_id);
+    assert.equal((await server.request('/reconciliation?source=local&client_gstin=' + otherClient)).body.total, 0);
+
     const declaredMismatch = { ...b2b, totals: { b2b: { itc_available: 181 } } };
     const mismatch = await upload(server, 'mismatch.json', 'application/json', JSON.stringify(declaredMismatch), 'gstr2b');
     assert.equal(mismatch.body.section_summary.sections.B2B.status, 'mismatch');

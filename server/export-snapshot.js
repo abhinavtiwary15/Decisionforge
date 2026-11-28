@@ -30,6 +30,24 @@ function snapshotPayload(type, rows, snapshot_at, source = 'bigquery') {
     data = { clients: [...clients.values()], trend: [...trend.values()],
       distribution: [...counts].map(([name, value]) => ({ name, value })) };
   }
+  if (type === 'compliance' && source === 'imported_locally') {
+    const vendors = new Map();
+    for (const row of rows) {
+      const vendor = vendors.get(row.vendor_gstin) || {
+        vendor_gstin: row.vendor_gstin, vendor_name: row.vendor_name, total_invoices: 0,
+        clean_matches: 0, missing_in_2b: 0, total_itc_at_risk: 0,
+      };
+      vendor.total_invoices++;
+      if (row.mismatch_type === 'CLEAN_MATCH') vendor.clean_matches++;
+      if (row.mismatch_type === 'MISSING_IN_2B') vendor.missing_in_2b++;
+      vendor.total_itc_at_risk += Number(row.itc_at_risk || 0);
+      vendors.set(row.vendor_gstin, vendor);
+    }
+    data = { rows: [...vendors.values()].map(vendor => ({
+      ...vendor, match_rate: Math.round(1000 * vendor.clean_matches / vendor.total_invoices) / 10,
+    })) };
+    total = data.rows.length;
+  }
   return { data, snapshot_at, total, source };
 }
 
