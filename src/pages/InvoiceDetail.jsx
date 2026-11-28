@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api, safeStr, safeFloat } from '../api';
+import { useAppData } from '../AppDataContext';
 
-export default function InvoiceDetail({ selectedInvoice, setCurrentPage, defaultDraftType, onDraftTypeConsumed }) {
+export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaultDraftType, onDraftTypeConsumed }) {
+  const { source } = useAppData();
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -11,7 +13,9 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
   const [lang, setLang] = useState('en');          // 'en' or 'hi'
   const [draftText, setDraftText] = useState('');
   const [draftProvenance, setDraftProvenance] = useState(null);
-  const draftRequest = useRef(0);
+  const draftRequest = useRef(null);
+  const copyTimer = useRef(null);
+  const [copyError, setCopyError] = useState('');
   const [draftLoading, setDraftLoading] = useState(false);
   const [draftError, setDraftError] = useState(null);
   const [copied, setCopied] = useState(false);
@@ -21,17 +25,20 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
 
   const fetchDraft = async (type, language) => {
     if (!type) return;
-    const request = ++draftRequest.current;
+    draftRequest.current?.abort();
+    const request = new AbortController();
+    draftRequest.current = request;
+    clearTimeout(copyTimer.current);
+    setCopied(false);
+    setCopyError('');
     setDraftProvenance(null);
     setDraftText('');
     setDraftLoading(true);
     setDraftError(null);
 
-    const reconciliationId = selectedInvoice?.reconciliation_id;
-
     try {
-      const { data, error: err } = await api.getCommunicationDraft(reconciliationId, type, language);
-      if (request !== draftRequest.current) return;
+      const { data, error: err } = await api.getCommunicationDraft(reconciliationId, type, language, request.signal);
+      if (request.signal.aborted) return;
       if (err) {
         setDraftError(safeStr(err));
       } else if (data && data.draft) {
@@ -41,9 +48,9 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
         setDraftError('Failed to retrieve draft content from server.');
       }
     } catch (err) {
-      if (request === draftRequest.current) setDraftError(safeStr(err?.message || 'Network error occurred while fetching draft.'));
+      if (!request.signal.aborted) setDraftError(safeStr(err?.message || 'Network error occurred while fetching draft.'));
     } finally {
-      if (request === draftRequest.current) setDraftLoading(false);
+      if (!request.signal.aborted) setDraftLoading(false);
     }
   };
 
@@ -59,10 +66,19 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
     }
   };
 
-  const handleCopyToClipboard = () => {
-    navigator.clipboard.writeText(draftText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyToClipboard = async () => {
+    setCopyError('');
+    setCopied(false);
+    const current = draftRequest.current;
+    try {
+      await navigator.clipboard.writeText(draftText);
+      if (current?.signal.aborted) return;
+      setCopied(true);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 2000);
+    } catch {
+      if (!current?.signal.aborted) setCopyError('Could not copy the draft. Select and copy the text manually.');
+    }
   };
 
   /**
@@ -85,12 +101,10 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
       onDraftTypeConsumed?.();
       setTimeout(() => cdcRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultDraftType, loading, detail]);
 
   useEffect(() => {
-    let active = true;
-    draftRequest.current++;
+    const controller = new AbortController();
     setDraftText('');
     setDraftProvenance(null);
     setDraftType(null);
@@ -98,7 +112,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
     setDraftError(null);
     setDetail(null);
     async function fetchDetail() {
-      if (!selectedInvoice?.reconciliation_id) {
+      if (!reconciliationId) {
         setDetail(null);
         setError('No invoice selected — return to the Ledger');
         setLoading(false);
@@ -107,8 +121,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
       setLoading(true);
       setError(null);
 
-      const { data, error: err } = await api.getReconciliationDetail(selectedInvoice.reconciliation_id);
-      if (!active) return;
+      const { data, error: err } = await api.getReconciliationDetail(reconciliationId, controller.signal);
+      if (controller.signal.aborted) return;
       if (err) {
         setError(err);
       } else {
@@ -117,8 +131,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
       setLoading(false);
     }
     fetchDetail();
-    return () => { active = false; draftRequest.current++; };
-  }, [selectedInvoice]);
+    return () => { controller.abort(); draftRequest.current?.abort(); clearTimeout(copyTimer.current); };
+  }, [reconciliationId]);
 
   if (loading) {
     return (
@@ -137,7 +151,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
           {error && <span className="block mt-1 font-mono text-xs text-vermillion">{error}</span>}
         </p>
         <button type="button" onClick={() => setCurrentPage('ledger')}
-          className="mt-4 bg-brass text-paper px-4 py-2 text-xs font-semibold">
+          className="mt-4 bg-brass text-ink px-4 py-2 text-xs font-semibold">
           Return to Ledger
         </button>
       </div>
@@ -180,7 +194,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
 
   return (
     <div className="space-y-6 font-sans relative">
-      <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
+      <div className="flex flex-wrap justify-between items-end gap-3 border-b border-ink border-opacity-10 pb-4">
         <div>
           <h1 className="page-title">Invoice Audit Analysis</h1>
           <p className="body-secondary mt-1">
@@ -192,8 +206,8 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
             className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans text-xs px-4 py-2">
             BACK TO LEDGER
           </button>
-          <button type="button" onClick={() => window.print()}
-            className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans text-xs px-4 py-2">
+          <button type="button" disabled={source !== 'live'} onClick={() => { if (source === 'live') window.print(); }}
+            className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans text-xs px-4 py-2 disabled:opacity-50">
             PRINT RECORD
           </button>
         </div>
@@ -363,7 +377,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
             Escalate to Client Relationship Team
           </button>
           <button type="button" onClick={() => handleQuickDraft('vendor')}
-            className="bg-brass text-paper hover:opacity-95 font-sans font-semibold text-xs px-4 py-2 border border-brass">
+            className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass">
             {followUp ? 'Draft Vendor Follow-Up' : 'Draft Internal Review'}
           </button>
         </div>
@@ -382,7 +396,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
             onClick={() => handleSelectDraftType('vendor')}
             className={`font-sans font-semibold text-xs px-4 py-2 border transition-colors ${
               draftType === 'vendor'
-                ? 'bg-brass text-paper border-brass'
+                ? 'bg-brass text-ink border-brass'
                 : 'border-ink border-opacity-35 text-ink btn-outline-hover'
             }`}
           >
@@ -393,7 +407,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
             onClick={() => handleSelectDraftType('client')}
             className={`font-sans font-semibold text-xs px-4 py-2 border transition-colors ${
               draftType === 'client'
-                ? 'bg-brass text-paper border-brass'
+                ? 'bg-brass text-ink border-brass'
                 : 'border-ink border-opacity-35 text-ink btn-outline-hover'
             }`}
           >
@@ -461,6 +475,7 @@ export default function InvoiceDetail({ selectedInvoice, setCurrentPage, default
                     <span className="material-symbols-outlined text-xs">content_copy</span>
                     {copied ? 'Copied!' : 'Copy to Clipboard'}
                   </button>
+                  {copyError && <p role="alert" className="text-vermillion">{copyError}</p>}
                 </div>
                 <textarea
                   value={draftText}

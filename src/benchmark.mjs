@@ -1,3 +1,4 @@
+/** @param {unknown} rows */
 export function benchmarkSeries(rows) {
   if (!Array.isArray(rows) || rows.some(row => row._isFallback)) return [];
   const scales = new Map();

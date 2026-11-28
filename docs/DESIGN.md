@@ -7,6 +7,7 @@ These values come from `src/index.css`. The archived screen mockups under `docs/
 | Paper | `#F3EEE2` | Main surface and text on the dark navigation |
 | Ink | `#1B1811` | Default text, dark navigation, text on brass actions |
 | Brass | `#A9781E` | Primary action fills and accents |
+| Brass hover | `#B58429` | Hover fill on brass actions |
 | Vermillion | `#A63A2E` | Errors, risk emphasis, keyboard focus on light surfaces |
 | Display | Fraunces, serif | Page titles and section headers |
 | Interface | IBM Plex Sans, sans-serif | Body copy, forms and controls |

@@ -1,149 +1,65 @@
-# DecisionForge: GST Audit Ledger Portal
+# DecisionForge
 
-DecisionForge is a premium, high-performance web portal designed for Chartered Accountants (CAs) to automate GST Input Tax Credit (ITC) reconciliation. It joins Purchase Register raw data with GSTR-2B filings in Google BigQuery, detects financial mismatches, flags data quality anomalies, and prioritizes audit tasks based on financial risk exposure.
+DecisionForge reconciles Purchase Register invoices with GSTR-2B, flags data-quality issues, and groups input tax credit exposure by risk. The React and Tailwind UI uses Vite. Local Express and the Vercel function share `server/app.js`. The live API uses `@google-cloud/bigquery` and the Gemini REST API. The Python pipeline handles ingestion and standalone reconciliation.
 
----
+## Local setup
 
-## Technical Stack & Architecture
+Use Node.js 24 and Python 3.12 with SQLite 3.39 or later. From the repository root:
 
-- **Backend**: Node.js & Express.js with `@google-cloud/bigquery` client SDK.
-- **Frontend**: React (Vite) styled with semantic Vanilla CSS (HSL dark-mode themed: Brass, Paper, Ink, Vermillion).
-- **Database/Data Pipe**: Google BigQuery tables and custom SQL views (`decisionforge-501312.gst_notices`).
-- **Reconciliation Engine**: Python `risk_scorer.py` (canonical classifier) mirrored in BigQuery SQL views.
-- **Caching Layer**: Server-side TTL caching (120s for BigQuery queries, 300s for static CSV data) to optimize API performance.
-- **AI / LLM Integration**: Gemini REST drafts with structured placeholders, server-side fact substitution, and labeled templates.
-
----
-
-## Setup & Installation
-
-### 1. Install Node Dependencies
-Initialize the node modules for backend routing and Vite bundling:
-```bash
-npm install
+```sh
+npm ci
+python -m pip install -r pipeline/requirements.txt xlwt
 ```
 
-### 2. Python Environment & Pipeline Requirements
-The data ingestion and reconciliation pipeline requires Python 3.10+:
-```bash
-pip install -r pipeline/requirements.txt
-```
-*(Dependencies: `google-cloud-bigquery`, `pandas`, `openpyxl`, `pytest`)*
+Copy `.env.example` to `.env`. Generate one random bearer token and a separate digest for the server:
 
-### 3. BigQuery Authentication & Environment Variables
-DecisionForge communicates with Google Cloud BigQuery using Google Application Default Credentials (ADC) or a service account key file.
-
-Set the `GOOGLE_APPLICATION_CREDENTIALS` environment variable:
-
-**In PowerShell (Windows):**
-```powershell
-$env:GOOGLE_APPLICATION_CREDENTIALS="C:\path\to\your\service-account-key.json"
+```sh
+node -e "const c=require('node:crypto'), token=c.randomBytes(32).toString('base64url'); console.log({ token, token_sha256: c.createHash('sha256').update(token).digest('hex') })"
 ```
 
-**In Bash/macOS/Linux:**
-```bash
-export GOOGLE_APPLICATION_CREDENTIALS="/path/to/your/service-account-key.json"
-```
+Set `ACCESS_USERS_JSON` to a one-line JSON array. Each entry has `token_sha256`, a case-sensitive `tenant` identifier, an array of uppercase client GSTINs in `clients`, and an optional Boolean `admin`. Give each firm its raw token over a secure channel. Store only the digest in the environment. Assign a GSTIN to one firm. Administrators can read cache diagnostics. A new client must already be on the firm's allowlist before local onboarding.
 
-### 4. Security & Environment Configuration (`.env.local`)
-Create a `.env.local` file in the project root to configure local credentials:
-```env
-BIGQUERY_PROJECT_ID=decisionforge-501312
-BIGQUERY_DATASET=gst_notices
-GEMINI_API_KEY=your_gemini_api_key
-```
-> **Security Notice**: 
-> - Never commit `.env` or `.env.local` to git version control (already in `.gitignore`).
-> - Use a Gemini API key issued by Google AI Studio. The backend sends it in the `x-goog-api-key` header. OAuth access tokens are a different credential type.
-> - If any key is exposed or invalidated, rotate it immediately in Google AI Studio or GCP Secret Manager.
+| Variable | Use |
+|---|---|
+| `DEMO_MODE` | Set to `true` for labeled fixtures. To see a demo client, include `07FTCJJ3204D7Z5` in the demo token's allowlist. Imports, exports and review writes are disabled in demo mode. |
+| `BIGQUERY_PROJECT_ID`, `BIGQUERY_DATASET` | Live source project and dataset. Set both explicitly. |
+| `BIGQUERY_CREDENTIALS` | One-line service account JSON for the Node SDK. Required on Vercel. Application Default Credentials work locally, including `GOOGLE_APPLICATION_CREDENTIALS` when set in the shell. |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini API key and optional model override. The key goes in the provider header. Drafts identify whether Gemini or a rule-based template produced them. |
+| `PORT`, `CORS_ORIGIN` | Local Node port, default 3001. Same-origin API access is the default. Set an exact origin when a trusted frontend runs separately. |
+| `DECISIONFORGE_TENANT` | Tenant allowed to use local imports on this instance, default `local`. |
+| `DECISIONFORGE_DATA_DIR`, `DECISIONFORGE_IMPORT_DIR`, `DECISIONFORGE_REVIEW_DIR` | Optional local data and SQLite paths. Import and review directories default to subdirectories of `data/`. Restrict access to them and include them in local backups. |
+| `DECISIONFORGE_PYTHON` | Optional Python interpreter override for import workers. |
+| `REVIEW_REDIS_REST_URL`, `REVIEW_REDIS_REST_TOKEN` | Optional Vercel review store. Use a dedicated, private HTTPS Redis REST service that supports JSON command arrays via POST. Select a region and retention policy suitable for client notes. |
 
----
+Run these commands in separate terminals and open `http://localhost:3000`:
 
-## Running the Application
-
-To run DecisionForge, start both the backend API server and frontend development server:
-
-### 1. Start the Backend API Server
-The backend starts on port `3001` and connects to BigQuery with automatic fallback to local datasets if BigQuery is unreachable:
-```bash
+```sh
 npm run server
-```
-*(Alternative: `node server.js`)*
-
-### 2. Start the Frontend Development Server
-The Vite server compiles the frontend and launches the portal (typically on port `3000` or `5173`):
-```bash
 npm run dev
 ```
 
-Open `http://localhost:3000` in your browser.
+Vite proxies `/api` to port 3001. Update the proxy in `vite.config.mjs` if changing the backend port. Sign in with the raw firm token. The browser retains it in the current tab's session storage until sign-out or the session ends.
 
----
+## Verification
 
-## Data Pipeline & Live BigQuery Status
-
-The production BigQuery dataset (`decisionforge-501312.gst_notices`) is fully populated and verified:
-- **`purchase_register_raw`**: 49,519 rows of purchase transactions.
-- **`gstr2b_raw`**: 44,914 rows of GSTR-2B filings.
-- **`client_registry` & `client_column_mappings`**: Client metadata and schema mappings.
-- **Live Analytical SQL Views**:
-  - `reconciliation_matches`: Outer-joins PR and GSTR-2B with mismatch classification.
-  - `reconciliation_risk_ranked`: Scores and ranks audit exposure (CRITICAL, HIGH, MEDIUM, LOW).
-  - `data_quality_flags`: Identifies structurally malformed GSTIN records (format anomalies, checksum errors).
-  - `reconciliation_summary_by_client`: Aggregates audit metrics per client.
-  - `vendor_compliance_summary`: Aggregates vendor compliance patterns and missing invoice counts.
-
-Review the recipient migration and canonical views in [docs/DECISIONS.md](docs/DECISIONS.md). To print the view migration for review without running BigQuery:
-
-```bash
-python scripts/recreate_all_views.py
+```sh
+npm run lint
+npm run typecheck
+npm run build
+npm test
+npm audit --audit-level=moderate
 ```
 
----
+`npm test` runs Node and pytest suites, including mock BigQuery API calls and isolated SQLite imports. The scoped TypeScript check covers the pure route, benchmark and export modules. For browser checks, set `CHROME_PATH` to a Chromium executable and run `npm run test:browser` after the build.
 
-## Repository Structure & Maintenance Scripts
+To capture authenticated UI screenshots, set `DECISIONFORGE_SCREENSHOT_TOKEN` in the shell and run `npm run screenshots -- <output-dir>` while the app is running. The script defaults to localhost port 3000. Treat screenshots from a live session as confidential.
 
-- **`api/`**: Serverless function handlers for Vercel deployment.
-- **`pipeline/`**: Python reconciliation engine, ingestion scripts, and edge-case integration tests.
-  - `pipeline/risk_scorer.py`: Canonical financial classification logic.
-  - `pipeline/load_bq_data.py`: Validates CSVs and optionally loads synthetic data into empty staging tables.
-  - `pipeline/test_edge_cases.py`: 20 unit assertions for classification edge cases.
-  - `pipeline/test_pr_integration.py`: End-to-end 7-step API integration test.
-- **`scripts/`**: Project maintenance and administration scripts:
-  - `scripts/recreate_all_views.py`: Prints the five canonical BigQuery views for manual deployment.
-  - `scripts/screenshot_pages.js`: Headless browser script for UI capture.
-  - `scripts/trace_quotes.py`: SQL quotation and syntax verification utility.
-- **`docs/screens/`**: Design history and UI mockups preserved for reference and visual regression tracking.
-- **`src/`**: React frontend components and views.
+## Deployment and data operations
 
----
+Set runtime environment variables before deploying to Vercel. `GET /api/health` is public liveness. Authenticated `GET /api/ready` runs a bounded, scoped BigQuery read and reports whether a Gemini key is configured. Live BigQuery read failures return an unavailable response. Vercel imports and onboarding are disabled. Vercel reviews require the Redis variables above. Local reviews use SQLite.
 
-## Verification & Tests
+Firm tokens are bearer credentials with client-level access. A token holder can see the clients on its allowlist and update their review state. Shared firm tokens provide no per-person attribution, SSO, MFA, or automatic expiry. Revoke or rotate tokens by changing the environment and restarting or redeploying the app. The in-memory limit runs per instance. Use an edge rate limit for deployment-wide enforcement.
 
-Run the combined Node and Python regression suite with `npm test`. Install the requirements above first. The offline view parity test needs Python's SQLite build to support FULL OUTER JOIN (SQLite 3.39 or later).
+The canonical BigQuery view SQL and recipient migration are documented in [docs/DECISIONS.md](docs/DECISIONS.md). `python scripts/recreate_all_views.py` prints the view migration for review. Run migrations separately with an authorized operator and verify access before enabling customer data.
 
-
-### 1. Classification Engine Edge Cases
-Validate classification boundary rules (tolerance boundaries, timing gaps, nulls, lowercase GSTINs):
-```bash
-python pipeline/test_edge_cases.py
-```
-*(All 20 assertions verify system integrity).*
-
-### 2. Local import integration
-
-Run staged upload, mapping, commit, restart recovery and reconciliation checks against disposable loopback fixtures:
-
-```bash
-python pipeline/test_pr_integration.py
-```
-
-Local imports use SQLite and run asynchronously with Node.js 24 and Python. See [Phase 3 decisions](docs/DECISIONS.md#phase-3--local-imports) for storage, deployment limits and supported formats.
-
-### 3. GSTIN Injection & Structural Validation Test
-Validate SQL injection prevention, shell command injection sanitization, and structural validation:
-```bash
-node test_gstin_injection.js
-```
-*(Confirms malicious payloads and malformed GSTINs are strictly rejected).*
-
+CSV and PDF exports use the active data scope. The included Noto Sans Devanagari font is distributed under its bundled SIL Open Font License. [Font source](https://github.com/google/fonts/tree/main/ofl/notosansdevanagari)

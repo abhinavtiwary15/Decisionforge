@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 
 const FIELDS = [
@@ -51,7 +52,7 @@ function SectionSummary({ summary }) {
 export default function PurchaseRegisterUpload({ setCurrentPage }) {
   const context = useAppData();
   const clients = context?.clients || [];
-  const [disabled, setDisabled] = useState(false);
+  const disabled = context.session.imports_enabled === false;
   const [client, setClient] = useState('');
   const [kind, setKind] = useState('pr');
   const [file, setFile] = useState(null);
@@ -60,24 +61,15 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [lookupId, setLookupId] = useState('');
-  const [results, setResults] = useState(null);
   const [offset, setOffset] = useState(0);
 
   useEffect(() => {
-    let active = true;
-    api.getHealth().then(({ data }) => {
-      if (active && data?.imports_enabled === false) setDisabled(true);
-    });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
     if (!job || !PENDING.has(job.status)) return;
-    let active = true;
+    const controller = new AbortController();
     let timer;
     async function poll() {
-      const response = await api.getImport(job.client_gstin, job.import_id);
-      if (!active) return;
+      const response = await api.getImport(job.client_gstin, job.import_id, controller.signal);
+      if (controller.signal.aborted) return;
       if (response.error) {
         setError(response.error);
         timer = setTimeout(poll, 2000);
@@ -87,36 +79,36 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
       }
     }
     timer = setTimeout(poll, 600);
-    return () => { active = false; clearTimeout(timer); };
+    return () => { controller.abort(); clearTimeout(timer); };
   }, [job]);
 
-  useEffect(() => {
-    if (job?.status !== 'completed') return;
-    let active = true;
-    api.getImportResults(job.client_gstin, job.import_id, offset).then(({ data, error: fetchError }) => {
-      if (!active) return;
-      if (fetchError) setError(fetchError);
-      else setResults(data);
-    });
-    return () => { active = false; };
-  }, [job, offset]);
+  const resultsScope = job?.status === 'completed' ? JSON.stringify([job.client_gstin, job.import_id, offset]) : '';
+  const resultPage = useScopedData(resultsScope, signal => resultsScope
+    ? api.getImportResults(job.client_gstin, job.import_id, offset, signal) : Promise.resolve({}));
+  const results = resultPage.data;
+  const actionRequest = React.useRef(null);
+  useEffect(() => () => actionRequest.current?.abort(), []);
 
   async function perform(action) {
     setError('');
     setBusy(true);
+    const controller = new AbortController();
+    actionRequest.current?.abort();
+    actionRequest.current = controller;
     try {
-      await action();
+      await action(controller.signal);
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   function stage() {
     if (!file) return;
-    perform(async () => {
+    perform(async signal => {
       const body = new FormData();
       body.append('file', file);
-      const response = await api.stageImport(kind, client, body);
+      const response = await api.stageImport(kind, client, body, signal);
+      if (signal.aborted) return;
       if (response.error) return setError(response.error);
       const staged = response.data;
       setJob(staged);
@@ -129,22 +121,24 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
       setError('Map the invoice number, vendor GSTIN and taxable value before committing.');
       return;
     }
-    perform(async () => {
+    perform(async signal => {
       if (job.kind === 'pr') {
-        const saved = await api.savePRMapping(job.client_gstin, job.import_id, mapping);
+        const saved = await api.savePRMapping(job.client_gstin, job.import_id, mapping, signal);
+        if (signal.aborted) return;
         if (saved.error) return setError(saved.error);
       }
-      const response = await api.commitImport(job.client_gstin, job.import_id, mapping);
+      const response = await api.commitImport(job.client_gstin, job.import_id, mapping, signal);
+      if (signal.aborted) return;
       if (response.error) return setError(response.error);
       setJob(response.data);
       setOffset(0);
-      setResults(null);
     });
   }
 
   function lookup() {
-    perform(async () => {
-      const response = await api.getImport(client, lookupId.trim());
+    perform(async signal => {
+      const response = await api.getImport(client, lookupId.trim(), signal);
+      if (signal.aborted) return;
       if (response.error) return setError(response.error);
       const loaded = response.data;
       setJob(loaded);
@@ -152,7 +146,6 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
         setMapping(loaded.mappingValid ? loaded.savedMapping : suggestMapping(loaded.columns));
       }
       setOffset(0);
-      setResults(null);
     });
   }
 
@@ -169,11 +162,11 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
         {!job && (
           <div className="grid gap-4 border border-ink/20 bg-paper p-4">
             <label>Client GSTIN
-              <input className={inputClass} list="import-clients" value={client} onChange={event => setClient(event.target.value)} maxLength={15} />
+              <input className={inputClass} list="import-clients" value={client} disabled={busy} onChange={event => { setClient(event.target.value); setJob(null); setOffset(0); }} maxLength={15} />
               <datalist id="import-clients">{clients.map(item => <option key={item.client_gstin} value={item.client_gstin}>{item.client_name}</option>)}</datalist>
             </label>
             <label>Source
-              <select className={inputClass} value={kind} onChange={event => { setKind(event.target.value); setFile(null); }}>
+              <select className={inputClass} value={kind} disabled={busy} onChange={event => { setKind(event.target.value); setFile(null); setJob(null); setOffset(0); }}>
                 <option value="pr">Purchase Register</option><option value="gstr2b">GSTR-2B</option>
               </select>
             </label>
@@ -227,6 +220,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
                   Reconciled {job.reconciliation.total} · Clean {job.reconciliation.clean_matches} · Mismatches {job.reconciliation.mismatches}
                   {' · '}Data quality {job.reconciliation.data_quality} · Adjustments {job.reconciliation.adjustments}
                 </p>}
+                {resultPage.error && <p role="alert">{resultPage.error}</p>}
                 {results && <div className="space-y-2 overflow-x-auto">
                   <table className="w-full text-left text-sm">
                     <thead><tr><th>Invoice</th><th>Vendor GSTIN</th><th>Outcome</th><th>ITC at risk</th></tr></thead>
@@ -243,7 +237,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
                 </div>}
               </>
             )}
-            <button type="button" className={buttonClass} disabled={busy} onClick={() => { setJob(null); setFile(null); setResults(null); setError(''); }}>Start another import</button>
+            <button type="button" className={buttonClass} disabled={busy} onClick={() => { setJob(null); setFile(null); setError(''); setOffset(0); }}>Start another import</button>
           </section>
         )}
       </>}

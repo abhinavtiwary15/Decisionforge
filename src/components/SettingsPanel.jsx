@@ -38,10 +38,9 @@ function validateGstin(raw) {
  * Sidebar footer. Replaces the full Settings page.
  *
  * Props:
- *   open        — boolean
  *   onClose     — () => void
  */
-export default function SettingsPanel({ open, onClose }) {
+export default function SettingsPanel({ onClose }) {
   const { profile: contextProfile, updateProfile, clients, setClients } = useAppData() || {};
 
   const [tab, setTab] = useState('profile'); // 'profile' | 'thresholds' | 'integrations' | 'clients'
@@ -75,23 +74,22 @@ export default function SettingsPanel({ open, onClose }) {
     if (contextProfile) setProfile(contextProfile);
   }, [contextProfile]);
 
-  // Close on Escape
+  const dialog = useRef(null);
+  const onboarding = useRef(null);
   useEffect(() => {
-    if (!open) return;
-    const handler = (e) => { if (e.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, [open, onClose]);
-
-  // Prevent body scroll when open
-  useEffect(() => {
-    if (open) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => { document.body.style.overflow = ''; };
-  }, [open]);
+    const element = dialog.current;
+    const opener = document.activeElement;
+    element.showModal();
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      onboarding.current?.abort();
+      element.close();
+      document.body.style.overflow = previousOverflow;
+      clearTimeout(saveTimer.current);
+      opener?.focus();
+    };
+  }, []);
 
   const handleSave = (section) => {
     // Only 'profile' is a real persisted save (calls updateProfile in AppDataContext).
@@ -118,29 +116,16 @@ export default function SettingsPanel({ open, onClose }) {
   ];
 
   return (
-    <>
-      {/* Backdrop */}
-      <div
-        onClick={onClose}
-        className={`fixed inset-0 bg-black/50 z-[60] transition-opacity duration-200 ${open ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-        aria-hidden="true"
-      />
-
-      {/* Centered Modal Container */}
-      <div className={`fixed inset-0 z-[70] flex items-center justify-center p-4 transition-all duration-200 ${open ? 'opacity-100 scale-100' : 'opacity-0 scale-95 pointer-events-none'}`}>
-        <aside
-          role="dialog"
-          aria-modal="true"
-          aria-label="Settings"
-          className="w-[560px] max-w-[95vw] max-h-[85vh] flex flex-col font-sans shadow-2xl rounded-sm border border-ink/20"
-          style={{ backgroundColor: '#FAF8F5', color: '#1B1811' }}
-        >
+    <dialog ref={dialog} aria-labelledby="settings-title"
+      onCancel={event => { event.preventDefault(); onClose(); }}
+      className="m-auto w-[560px] max-w-[95vw] max-h-[85vh] bg-[#FAF8F5] text-ink font-sans shadow-2xl rounded-sm border border-ink/20 backdrop:bg-black/50">
+      <div className="flex max-h-[85vh] flex-col">
           {/* Panel Header */}
           <div className="flex items-center justify-between px-5 py-4 border-b border-ink border-opacity-10 shrink-0"
             style={{ backgroundColor: '#1B1811' }}>
           <div className="flex items-center gap-2">
             <span className="material-symbols-outlined text-lg" style={{ color: '#A9781E' }}>settings</span>
-            <h2 className="font-fraunces text-base font-bold" style={{ color: '#F3EEE2' }}>Settings</h2>
+            <h2 id="settings-title" className="font-fraunces text-base font-bold" style={{ color: '#F3EEE2' }}>Settings</h2>
           </div>
           <button
             type="button"
@@ -148,6 +133,7 @@ export default function SettingsPanel({ open, onClose }) {
             className="p-1 opacity-60 hover:opacity-100 transition-opacity"
             style={{ color: '#F3EEE2' }}
             aria-label="Close settings"
+            autoFocus
           >
             <span className="material-symbols-outlined text-xl">close</span>
           </button>
@@ -299,8 +285,13 @@ export default function SettingsPanel({ open, onClose }) {
                       return;
                     }
 
+                    if (submittingClient) return;
                     setSubmittingClient(true);
-                    const { data, error } = await api.addClient(newGstin, newName);
+                    const controller = new AbortController();
+                    onboarding.current = controller;
+                    const { signal } = controller;
+                    const { error } = await api.addClient(newGstin, newName, signal);
+                    if (signal.aborted) return;
                     setSubmittingClient(false);
                     if (error) {
                       setClientAddError(error);
@@ -309,8 +300,8 @@ export default function SettingsPanel({ open, onClose }) {
                       setNewGstin('');
                       setNewName('');
                       // Refresh client list in AppDataContext
-                      const { data: updatedClients } = await api.getClients();
-                      if (updatedClients && setClients) {
+                      const { data: updatedClients } = await api.getClients(signal);
+                      if (!signal.aborted && updatedClients && setClients) {
                         setClients(updatedClients);
                       }
                     }
@@ -318,11 +309,11 @@ export default function SettingsPanel({ open, onClose }) {
                   className="space-y-2 text-xs"
                 >
                   <div>
-                    <label className="label-caps mb-1 block">Client GSTIN *</label>
+                    <label htmlFor="settings-client-gstin" className="label-caps mb-1 block">Client GSTIN *</label>
                     <input
                       type="text"
                       placeholder="e.g. 27AABCU9603R1ZV"
-                      value={newGstin}
+                      id="settings-client-gstin" value={newGstin}
                       onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
                       maxLength={15}
                       className="input-field font-mono uppercase"
@@ -330,11 +321,11 @@ export default function SettingsPanel({ open, onClose }) {
                     />
                   </div>
                   <div>
-                    <label className="label-caps mb-1 block">Display / Company Name (Optional)</label>
+                    <label htmlFor="settings-client-name" className="label-caps mb-1 block">Display / Company Name (Optional)</label>
                     <input
                       type="text"
                       placeholder="e.g. Acme Logistics Pvt Ltd"
-                      value={newName}
+                      id="settings-client-name" value={newName}
                       onChange={(e) => setNewName(e.target.value)}
                       className="input-field"
                     />
@@ -360,7 +351,7 @@ export default function SettingsPanel({ open, onClose }) {
                   <button
                     type="submit"
                     disabled={submittingClient || !newGstin.trim()}
-                    className="w-full bg-brass text-paper font-semibold text-xs py-1.5 hover:opacity-95 disabled:opacity-50 transition-opacity border border-brass flex items-center justify-center gap-1"
+                    className="w-full bg-brass text-ink font-semibold text-xs py-1.5 hover:bg-brass-hover disabled:opacity-50 transition-opacity border border-brass flex items-center justify-center gap-1"
                   >
                     {submittingClient ? 'Validating GSTIN…' : 'Register Client Entity'}
                   </button>
@@ -413,19 +404,18 @@ export default function SettingsPanel({ open, onClose }) {
             Close
           </button>
         </div>
-      </aside>
-    </div>
-  </>
+      </div>
+    </dialog>
 );
 }
 
 // ─── Small helper sub-components ─────────────────────────────────────────────
 function Field({ label, children }) {
   return (
-    <div className="flex flex-col gap-1">
-      <label className="label-caps">{label}</label>
+    <label className="flex flex-col gap-1">
+      <span className="label-caps">{label}</span>
       {children}
-    </div>
+    </label>
   );
 }
 
@@ -443,7 +433,7 @@ function SaveRow({ status, onSave }) {
       <button
         type="button"
         onClick={onSave}
-        className="bg-brass text-paper hover:opacity-95 font-sans font-semibold text-xs px-4 py-2 border border-brass"
+        className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass"
       >
         SAVE
       </button>

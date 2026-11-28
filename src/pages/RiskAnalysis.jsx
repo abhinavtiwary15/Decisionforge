@@ -1,48 +1,19 @@
 import { benchmarkSeries } from '../benchmark.mjs';
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
+import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 import { SkeletonCard } from '../components/Skeleton';
 
 export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
   const contextData = useAppData();
 
-  const [clients, setClients] = useState(contextData?.clients || []);
-  const [reconciliationData, setReconciliationData] = useState(contextData?.riskRecon?.data || []);
-  const [benchmarkData, setBenchmarkData] = useState(contextData?.benchmark || []);
-  const [loading, setLoading] = useState(!contextData?.prefetchDone);
-  const [fetchErrors, setFetchErrors] = useState([]);
-
-  useEffect(() => {
-    if (contextData?.prefetchDone) {
-      setClients(contextData.clients || []);
-      setReconciliationData(contextData.riskRecon?.data || []);
-      setBenchmarkData(contextData.benchmark || []);
-      setLoading(false);
-      return;
-    }
-
-    async function fetchData() {
-      setLoading(true);
-      const errs = [];
-
-      const { data: clientsData, error: ce } = await api.getClients();
-      if (ce) errs.push(`Clients: ${ce}`);
-      else setClients(clientsData || []);
-
-      const { data: reconData, error: re } = await api.getReconciliation({ limit: 100 });
-      if (re) errs.push(`Reconciliation: ${re}`);
-      else setReconciliationData(reconData?.data || []);
-
-      const { data: bData, error: bErr } = await api.getBenchmark();
-      if (bErr) errs.push(`Benchmark: ${bErr}`);
-      else setBenchmarkData(bData || []);
-
-      setFetchErrors(errs);
-      setLoading(false);
-    }
-    fetchData();
-  }, [contextData]);
+  const clients = contextData.clients || [];
+  const benchmarkData = contextData.benchmark || [];
+  const recon = useScopedData('risk-overview', signal => api.getReconciliation({ limit: 100 }, signal));
+  const reconciliationData = recon.data?.data || [];
+  const loading = !contextData.prefetchDone || recon.loading;
+  const fetchErrors = [recon.error].filter(Boolean);
 
   const sortedClients = [...(Array.isArray(clients) ? clients : [])]
     .sort((a, b) => safeFloat(b.total_itc_at_risk) - safeFloat(a.total_itc_at_risk));
@@ -83,7 +54,7 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
           </p>
         </div>
         <button onClick={() => setCurrentPage('mismatch')}
-          className="bg-brass text-paper hover:opacity-95 font-sans font-semibold text-xs px-4 py-2 border border-brass">
+          className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass">
           GENERATE RISK REPORT
         </button>
       </div>
@@ -236,7 +207,7 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
             </p>
           </div>
           <div className="p-3 border border-ink border-opacity-10 bg-paper">
-            <span className="bg-brass text-paper font-mono font-bold px-1 text-[9px] uppercase tracking-wider">Medium / Low Risk</span>
+            <span className="bg-brass text-ink font-mono font-bold px-1 text-[9px] uppercase tracking-wider">Medium / Low Risk</span>
             <p className="mt-2 font-medium">Discrepancy ≤ ₹25,000</p>
             <p className="mt-1 text-ink-60 text-[11px]">
               Medium covers duplicate claims and amount mismatches with gross claimed ITC up to ₹25,000. Low covers timing differences of any gap and invoices missing in the Purchase Register.

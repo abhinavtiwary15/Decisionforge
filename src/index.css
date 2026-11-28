@@ -5,6 +5,7 @@
   --color-paper: #F3EEE2;
   --color-ink: #1B1811;
   --color-brass: #A9781E;
+  --color-brass-hover: #B58429;
   --color-vermillion: #A63A2E;
 
   /* Typography Font Families */
@@ -246,3 +247,12 @@ body {
   border-color: #A9781E;
 }
 
+
+:where(button, input, select, textarea, a):focus-visible {
+  outline: 2px solid var(--color-vermillion);
+  outline-offset: 3px;
+}
+
+nav :where(button, a):focus-visible {
+  outline-color: var(--color-paper);
+}

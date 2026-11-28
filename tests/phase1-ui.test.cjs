@@ -22,7 +22,7 @@ test('H04/G05 dashboard omits invented periods and shows all mismatch classes in
 });
 
 test('H05/H06 attribution needs a preparer and the browser clock is not a score date', () => {
-  const profile = [source('AppDataContext.jsx'), source('components/Sidebar.jsx'), source('components/SettingsPanel.jsx'), source('pages/ReportsAnalytics.jsx')].join('');
+  const profile = [source('AppDataContext.jsx'), source('components/Sidebar.jsx'), source('components/SettingsPanel.jsx'), source('pages/ReportsAnalytics.jsx'), source('reports.mjs')].join('');
   assert.doesNotMatch(profile, /ASHOK KAPOOR|CA-2026-987123/i);
   assert.match(profile, /Enter a preparer name before saving/);
   assert.match(profile, /if \(profile\?\.name\?\.trim\(\)\)/);

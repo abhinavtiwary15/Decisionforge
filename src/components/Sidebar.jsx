@@ -12,7 +12,7 @@ const navItems = [
   { id: 'reports',   label: 'Reports & Analytics',       icon: 'analytics' },
 ];
 
-export default function Sidebar({ currentPage, setCurrentPage, mobileOpen, onCloseMobile, onOpenSettings }) {
+export default function Sidebar({ currentPage, canOpenInvoice, setCurrentPage, mobileOpen, onCloseMobile, onOpenSettings, onSignOut }) {
   const { profile } = useAppData();
   const auditorName = profile?.name || 'No preparer set';
   const auditorRole = profile?.role || '';
@@ -75,8 +75,11 @@ export default function Sidebar({ currentPage, setCurrentPage, mobileOpen, onClo
               <li key={item.id}>
                 <button
                   type="button"
+                  disabled={item.id === 'invoice' && !canOpenInvoice}
+                  title={item.id === 'invoice' && !canOpenInvoice ? 'Open an invoice from the ledger first' : undefined}
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => { setCurrentPage(item.id); onCloseMobile?.(); }}
-                  className={`w-full text-left flex items-center gap-3 px-3 py-2.5 transition-colors border-l-2 font-sans text-sm ${
+                  className={`w-full text-left flex items-center gap-3 px-3 py-2.5 transition-colors border-l-2 font-sans text-sm disabled:opacity-50 ${
                     isActive ? 'nav-active' : 'nav-hover'
                   }`}
                   style={
@@ -121,6 +124,8 @@ export default function Sidebar({ currentPage, setCurrentPage, mobileOpen, onClo
             <p className="text-xs font-semibold truncate" style={{ color: '#F3EEE2' }}>{auditorName}</p>
             <p className="text-[10px] font-mono truncate" style={{ color: 'rgba(243,238,226,0.55)' }}>{auditorRole}</p>
           </div>
+          <button type="button" onClick={onSignOut} aria-label="Sign out" title="Sign out"
+            className="w-7 h-7 text-paper"><span className="material-symbols-outlined text-lg">logout</span></button>
           {/* Settings gear — opens slide-over panel */}
           <button
             type="button"

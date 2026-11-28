@@ -1,98 +1,53 @@
-const puppeteer = require('puppeteer');
-const path = require('path');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const puppeteer = require('puppeteer-core');
 
-const TARGET_DIR = 'C:\\Users\\abhin\\.gemini\\antigravity\\brain\\85102a87-2923-48bc-90c1-ecc515f35269';
-const BASE_URL = 'http://localhost:3000';
-
-async function delay(ms) {
-  return new Promise(r => setTimeout(r, ms));
-}
-
-(async () => {
+async function main() {
+  const output = process.argv[2];
+  const token = process.env.DECISIONFORGE_SCREENSHOT_TOKEN;
+  if (!output || !token) throw new Error('Provide an output directory and DECISIONFORGE_SCREENSHOT_TOKEN.');
+  const base = new URL(process.env.DECISIONFORGE_SCREENSHOT_URL || 'http://localhost:3000/');
+  const directory = path.resolve(output);
+  await fs.mkdir(directory, { recursive: true });
   const browser = await puppeteer.launch({
-    headless: 'new',
-    executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    executablePath: process.env.CHROME_PATH || (process.platform === 'win32'
+      ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/usr/bin/google-chrome'),
+    headless: true,
     defaultViewport: { width: 1440, height: 900 },
   });
 
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1440, height: 900 });
-
-  console.log('Navigating to', BASE_URL);
-  await page.goto(BASE_URL, { waitUntil: 'networkidle2', timeout: 30000 });
-  await delay(3000);
-
-  // Helper: click a sidebar nav item by its label text
-  async function clickNavItem(label) {
-    const buttons = await page.$$('nav button');
-    for (const btn of buttons) {
-      const text = await page.evaluate(el => el.textContent.trim(), btn);
-      if (text.includes(label)) {
-        await btn.click();
-        await delay(3000);
-        return true;
+  try {
+    const page = await browser.newPage();
+    await page.goto(new URL('#/dashboard', base).href);
+    await page.waitForSelector('input[type=password]');
+    const signedIn = page.waitForResponse(response => new URL(response.url()).pathname === '/api/session');
+    await page.type('input[type=password]', token);
+    await page.keyboard.press('Enter');
+    if (!(await signedIn).ok()) throw new Error('Screenshot sign-in failed.');
+    await page.waitForSelector('nav');
+    for (const screen of ['dashboard', 'risk', 'ledger', 'mismatch', 'vendor', 'upload', 'reports']) {
+      await page.goto(new URL('#/' + screen, base).href);
+      await page.waitForNetworkIdle({ timeout: 15000 });
+      await page.screenshot({ path: path.join(directory, screen + '.png') });
+      console.log('Captured', screen);
+      if (screen === 'ledger' && await page.$('tbody button')) {
+        await page.click('tbody button');
+        await page.waitForFunction(() => location.hash.startsWith('#/invoice/'));
+        await page.waitForNetworkIdle({ timeout: 15000 });
+        await page.screenshot({ path: path.join(directory, 'invoice.png') });
+        console.log('Captured invoice');
       }
     }
-    console.warn('Nav item not found:', label);
-    return false;
+    await page.click('nav button[title="Settings"]');
+    await page.waitForSelector('dialog[open]');
+    await page.screenshot({ path: path.join(directory, 'settings.png') });
+    console.log('Captured settings');
+  } finally {
+    await browser.close();
   }
+}
 
-  // Helper: screenshot
-  async function snap(name) {
-    const file = path.join(TARGET_DIR, name + '.png');
-    await page.screenshot({ path: file, fullPage: false });
-    console.log('Saved:', file);
-    return file;
-  }
-
-  // 1. Dashboard (already on this page)
-  await snap('page_01_dashboard');
-
-  // 2. Risk Analysis
-  await clickNavItem('Risk Analysis');
-  await snap('page_02_risk');
-
-  // 3. GST Reconciliation Ledger
-  await clickNavItem('GST Reconciliation Ledger');
-  await snap('page_03_ledger');
-
-  // 4. Mismatch Review
-  await clickNavItem('Mismatch Review');
-  await snap('page_04_mismatch');
-
-  // 5. Vendor Management
-  await clickNavItem('Vendor Management');
-  await snap('page_05_vendor');
-
-  // 6. Invoice Detail — navigate to ledger first, then click a table row or the Invoice Detail nav item
-  await clickNavItem('GST Reconciliation Ledger');
-  await delay(2000);
-  try {
-    const row = await page.$('table tbody tr');
-    if (row) {
-      await row.click();
-      await delay(3000);
-    } else {
-      await clickNavItem('Invoice Detail');
-    }
-  } catch (e) {
-    await clickNavItem('Invoice Detail');
-  }
-  await snap('page_06_invoice');
-
-  // 7. Import Purchase Register
-  await clickNavItem('Import Purchase Register');
-  await snap('page_07_import');
-
-  // 8. Reports & Analytics
-  await clickNavItem('Reports & Analytics');
-  await snap('page_08_reports');
-
-  // 9. Settings
-  await clickNavItem('Settings');
-  await snap('page_09_settings');
-
-  console.log('\nAll 9 screenshots saved successfully!');
-  await browser.close();
-})();
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

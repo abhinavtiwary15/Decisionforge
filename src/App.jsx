@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { pageHash, parseRoute } from './routes.mjs';
 import { useAppData } from './AppDataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import Sidebar from './components/Sidebar';
@@ -12,17 +13,27 @@ import VendorManagement from './pages/VendorManagement';
 import ReportsAnalytics from './pages/ReportsAnalytics';
 import PurchaseRegisterUpload from './pages/PurchaseRegisterUpload';
 
-export default function App() {
+export default function App({ signOut }) {
   const { source, sourceError } = useAppData();
-  const [currentPage, setCurrentPage] = useState('dashboard');
-  const [selectedInvoice, setSelectedInvoice] = useState(null);
+  const [route, setRoute] = useState(() => parseRoute(window.location.hash));
+  const currentPage = route.page;
+  const selectedInvoice = useRef(null);
+  const setSelectedInvoice = row => { selectedInvoice.current = row; };
   // Signals InvoiceDetail to auto-open a draft type when navigating from Mismatch page
   const [defaultDraftType, setDefaultDraftType] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  useEffect(() => {
+    const sync = () => { setRoute(parseRoute(window.location.hash)); setMobileMenuOpen(false); };
+    window.addEventListener('hashchange', sync);
+    if (!window.location.hash) window.history.replaceState(null, '', pageHash('dashboard'));
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
+
   const handleNavChange = (pageId) => {
-    setCurrentPage(pageId);
+    window.location.hash = pageHash(pageId, selectedInvoice.current?.reconciliation_id || route.id);
+    if (pageId !== 'invoice') setDefaultDraftType(null);
     setMobileMenuOpen(false);
   };
 
@@ -39,7 +50,7 @@ export default function App() {
       case 'vendor':
         return <VendorManagement />;
       case 'invoice':
-        return <InvoiceDetail selectedInvoice={selectedInvoice} setCurrentPage={handleNavChange} defaultDraftType={defaultDraftType} onDraftTypeConsumed={() => setDefaultDraftType(null)} />;
+        return <InvoiceDetail reconciliationId={route.id} setCurrentPage={handleNavChange} defaultDraftType={defaultDraftType} onDraftTypeConsumed={() => setDefaultDraftType(null)} />;
       case 'reports':
         return <ReportsAnalytics />;
       case 'upload':
@@ -85,9 +96,11 @@ export default function App() {
 
       <Sidebar
         currentPage={currentPage}
+        canOpenInvoice={Boolean(route.id || selectedInvoice.current?.reconciliation_id)}
         setCurrentPage={handleNavChange}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        onSignOut={signOut}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -100,13 +113,13 @@ export default function App() {
         )}
         {/* Per-page error boundary: each page gets its own boundary so a
             crash in one page doesn't take down the sidebar or other pages. */}
-        <ErrorBoundary key={currentPage}>
+        <ErrorBoundary key={route.id || currentPage}>
           {renderPage()}
         </ErrorBoundary>
       </main>
 
       {/* Global Settings slide-over panel */}
-      <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      {settingsOpen && <SettingsPanel onClose={() => setSettingsOpen(false)} />}
     </div>
   );
 }

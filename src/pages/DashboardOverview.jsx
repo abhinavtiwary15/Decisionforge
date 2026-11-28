@@ -1,97 +1,38 @@
 import React, { useState, useEffect } from 'react';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { api, safeStr, safeFloat, safeInt } from '../api';
+import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 import { SkeletonPage } from '../components/Skeleton';
 
 export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }) {
   const contextData = useAppData();
 
-  const [clients, setClients] = useState(Array.isArray(contextData?.clients) ? contextData.clients : []);
-  const [recentMismatches, setRecentMismatches] = useState(Array.isArray(contextData?.criticalRecon?.data) ? contextData.criticalRecon.data : []);
-  const [dataQualityFlags, setDataQualityFlags] = useState(Array.isArray(contextData?.dataQuality) ? contextData.dataQuality : []);
+  const clients = contextData.clients || [];
   const [dqExpanded, setDqExpanded] = useState(false);
-  const [loading, setLoading] = useState(!contextData?.prefetchDone);
-  const [errors, setErrors] = useState([]);
-
-  useEffect(() => {
-    if (contextData?.prefetchDone) {
-      setClients(Array.isArray(contextData.clients) ? contextData.clients : []);
-      setRecentMismatches(Array.isArray(contextData.criticalRecon?.data) ? contextData.criticalRecon.data : []);
-      setDataQualityFlags(Array.isArray(contextData.dataQuality) ? contextData.dataQuality : []);
-      setLoading(false);
-      return;
-    }
-
-    async function fetchAll() {
-      setLoading(true);
-      const errs = [];
-
-      const { data: clientsData, error: clientsErr } = await api.getClients();
-      if (clientsErr) errs.push(`Clients: ${clientsErr}`);
-      else setClients(Array.isArray(clientsData) ? clientsData : []);
-
-      const { data: reconData, error: reconErr } = await api.getReconciliation({ risk_label: 'CRITICAL', limit: 5 });
-      if (reconErr) errs.push(`Mismatches: ${reconErr}`);
-      else setRecentMismatches(Array.isArray(reconData?.data) ? reconData.data : []);
-
-      const { data: dqData, error: dqErr } = await api.getDataQuality();
-      if (dqErr) errs.push(`Data Quality: ${dqErr}`);
-      else setDataQualityFlags(Array.isArray(dqData) ? dqData : []);
-
-      setErrors(errs);
-      setLoading(false);
-    }
-    fetchAll();
-  }, [contextData]);
-
-  // Selected client for filtering
   const [selectedClient, setSelectedClient] = useState('');
-  const [trendData, setTrendData] = useState([]);
-  const [trendError, setTrendError] = useState(null);
-  const [trendLoading, setTrendLoading] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    async function loadTrend() {
-      setTrendLoading(true);
-      setTrendError(null);
-      const { data, error } = await api.getAnalyticsTrend(selectedClient);
-      if (!active) return;
-      setTrendError(error);
-      if (!error && Array.isArray(data) && data.length > 0) {
-        setTrendData(data.map(t => {
-          const total = safeInt(t.total_invoices);
-          const mismatches = safeInt(t.mismatch_count);
-          const matches = Math.max(0, total - mismatches);
-          const p = safeStr(t.filing_period, 'Other');
-          return {
-            month: p.length > 20 ? p.slice(0, 16) + '…' : p,
-            matches,
-            mismatches,
-            total,
-            itcAtRisk: safeFloat(t.total_itc_at_risk)
-          };
-        }));
-      } else {
-        setTrendData([]);
-      }
-      setTrendLoading(false);
-    }
-
-    async function loadCriticals() {
-      const { data: reconData } = await api.getReconciliation({
-        risk_label: 'CRITICAL',
-        limit: 5,
-        ...(selectedClient ? { client_gstin: selectedClient } : {})
-      });
-      if (active) setRecentMismatches(Array.isArray(reconData?.data) ? reconData.data : []);
-    }
-
-    loadTrend();
-    loadCriticals();
-    return () => { active = false; };
-  }, [selectedClient]);
+  const critical = useScopedData(selectedClient, signal => api.getReconciliation({
+    client_gstin: selectedClient, risk_label: 'CRITICAL', limit: 5,
+  }, signal));
+  const quality = useScopedData(selectedClient, signal => api.getDataQuality(selectedClient, signal));
+  const trend = useScopedData(selectedClient, signal => api.getAnalyticsTrend(selectedClient, signal));
+  const trendLoading = trend.loading;
+  const trendError = trend.error;
+  const recentMismatches = critical.data?.data || [];
+  const dataQualityFlags = quality.data || [];
+  const loading = !contextData.prefetchDone;
+  const errors = [critical.error, quality.error].filter(Boolean);
+  const trendData = (trend.data || []).map(row => {
+    const total = safeInt(row.total_invoices);
+    const mismatches = safeInt(row.mismatch_count);
+    return {
+      month: safeStr(row.filing_period, 'Other'),
+      matches: Math.max(0, total - mismatches),
+      mismatches,
+      total,
+      itcAtRisk: safeFloat(row.total_itc_at_risk),
+    };
+  });
 
   // Filtered views based on selectedClient
   const displayedClients = selectedClient
@@ -121,7 +62,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
 
   if (contextData?.sourceError) return <h1 className="page-title">GST Reconciliation Console</h1>;
 
-  const flagsUnavailable = contextData?.prefetchDone && contextData.dataQuality === null;
+  const flagsUnavailable = quality.loading || Boolean(quality.error);
 
   return (
     <div className="space-y-6 font-sans">
@@ -134,7 +75,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
               <p key={i} className="text-[11px] font-mono text-vermillion">{e}</p>
             ))}
           </div>
-          <button type="button" onClick={() => window.location.reload()} className="bg-brass text-paper px-3 py-1 text-xs font-semibold self-start sm:self-auto hover:opacity-95">
+          <button type="button" onClick={() => window.location.reload()} className="bg-brass text-ink px-3 py-1 text-xs font-semibold self-start sm:self-auto hover:bg-brass-hover">
             Retry Connection
           </button>
         </div>
@@ -167,7 +108,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
           </div>
           <button
             onClick={() => setCurrentPage('mismatch')}
-            className="bg-brass text-paper hover:opacity-95 font-sans font-semibold text-xs px-4 py-2 border border-brass"
+            className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass"
           >RUN AUDIT ENGINE</button>
           <button
             onClick={() => setCurrentPage('ledger')}

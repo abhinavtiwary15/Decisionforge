@@ -1,89 +1,34 @@
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
+import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 import { SkeletonCard } from '../components/Skeleton';
 
 export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, setDefaultDraftType }) {
   const contextData = useAppData();
 
-  const [queue, setQueue] = useState(
-    contextData?.mismatchRecon?.data ? contextData.mismatchRecon.data : []
-  );
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [loading, setLoading] = useState(!contextData?.prefetchDone);
-  const [fetchError, setFetchError] = useState(null);
-  const [auditedCount, setAuditedCount] = useState(0);
-  // Tracks invoices accepted this session — shown as "Already Reviewed" if navigated back
-  const [acceptedInvoices, setAcceptedInvoices] = useState(new Set());
-  // Set to the accepted reconciliation ID for 1.5s to show inline confirmation banner
-  const [acceptBanner, setAcceptBanner] = useState(null);
-  // In-flight guard: true while the 1.5s accept animation + advanceQueue is running.
-  // Prevents double-click from duplicating the review count or skipping two cases.
-  const [acceptInFlight, setAcceptInFlight] = useState(false);
-  const [selectedClient, setSelectedClient] = useState('');
-  const clients = Array.isArray(contextData?.clients) ? contextData.clients : [];
+  const [position, setPosition] = useState({ client: '', index: 0 });
+  const [filter, setFilter] = useState('');
+  const clients = contextData?.clients || [];
+  const selectedClient = clients.some(client => client.client_gstin === filter) ? filter : '';
+  const result = useScopedData(selectedClient, signal => api.getReconciliation({
+    client_gstin: selectedClient, limit: 100, exclude_clean: true,
+  }, signal));
+  const queue = result.data?.data || [];
+  const currentIndex = position.client === selectedClient && queue.length ? Math.min(position.index, queue.length - 1) : 0;
+  const setCurrentIndex = update => setPosition({ client: selectedClient, index: update(currentIndex) });
+  const loading = result.loading;
+  const fetchError = result.error;
 
-  useEffect(() => {
-    // If no client selected and prefetch is available, use prefetch
-    if (!selectedClient && contextData?.prefetchDone && contextData?.mismatchRecon) {
-      setQueue(contextData.mismatchRecon.data || []);
-      setLoading(false);
-      return;
-    }
-
-    async function fetchQueue() {
-      setLoading(true);
-      const { data, error } = await api.getReconciliation({
-        limit: 100,
-        exclude_clean: true,
-        ...(selectedClient ? { client_gstin: selectedClient } : {})
-      });
-      if (error) {
-        setFetchError(error);
-      } else {
-        setQueue(data?.data || []);
-        setCurrentIndex(0);
-      }
-      setLoading(false);
-    }
-    fetchQueue();
-  }, [contextData, selectedClient]);
-
-  const advanceQueue = () => {
-    if (currentIndex < queue.length - 1) {
-      setCurrentIndex(prev => prev + 1);
-    } else {
-      alert("All queued mismatches reviewed! Refreshing queue...");
-      setCurrentIndex(0);
-      setAuditedCount(0);
-    }
-  };
-
-  const handleAccept = () => {
-    if (acceptInFlight) return; // ignore duplicate clicks while action is in-flight
-    setAcceptInFlight(true);
-    const id = currentCase.reconciliation_id;
-    // Mark as reviewed in local session state
-    setAcceptedInvoices(prev => { const next = new Set(prev); next.add(id); return next; });
-    setAuditedCount(prev => prev + 1);
-    // Show inline confirmation banner for 1.5s then advance queue
-    setAcceptBanner(id);
-    setTimeout(() => {
-      setAcceptBanner(null);
-      advanceQueue();
-      setAcceptInFlight(false);
-    }, 1500);
-  };
-
-  const handleEscalate = () => {
-    // Navigate to InvoiceDetail for this case with the client draft pre-triggered.
-    // The CA sees the Communication Drafting Center open to "Draft Client Explanation"
-    // — that IS the honest escalation action: document the issue for your client.
-    setSelectedInvoice({ reconciliation_id: currentCase.reconciliation_id });
-    setDefaultDraftType('client');
-    setCurrentPage('invoice');
-    setAuditedCount(prev => prev + 1);
-  };
+  const clientPicker = <label className="flex flex-col gap-1">
+    <span className="label-caps">Client</span>
+    <select value={selectedClient}
+      onChange={event => { setFilter(event.target.value); setPosition({ client: event.target.value, index: 0 }); }}
+      className="font-mono text-xs border border-ink/30 bg-paper px-2 py-1 text-ink">
+      <option value="">All Clients</option>
+      {clients.map(client => <option key={client.client_gstin} value={client.client_gstin}>{client.client_gstin}</option>)}
+    </select>
+  </label>;
 
   if (loading) {
     return (
@@ -94,6 +39,7 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
             <p className="body-secondary mt-1">Single-case manual reconciliation queue...</p>
           </div>
         </div>
+        {clientPicker}
         <SkeletonCard height={300} />
       </div>
     );
@@ -102,10 +48,11 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
   if (fetchError) {
     return (
       <div className="bg-paper p-6 border border-vermillion border-opacity-30 font-sans">
+        {clientPicker}
         <h2 className="section-header">Queue Unavailable</h2>
         <p className="text-xs text-vermillion font-mono mt-2">{fetchError}</p>
         <button type="button" onClick={() => window.location.reload()}
-          className="mt-4 bg-brass text-paper px-4 py-2 text-xs font-semibold">Retry</button>
+          className="mt-4 bg-brass text-ink px-4 py-2 text-xs font-semibold">Retry</button>
       </div>
     );
   }
@@ -113,8 +60,9 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
   if (queue.length === 0) {
     return (
       <div className="bg-paper p-6 border border-ink border-opacity-15 text-center font-sans">
+        {clientPicker}
         <h2 className="section-header">Queue Clear</h2>
-        <p className="text-xs text-ink-70 mt-2">No pending mismatch cases found requiring manual review.</p>
+        <p className="text-xs text-ink-70 mt-2">No mismatch cases in this scope.</p>
       </div>
     );
   }
@@ -142,21 +90,7 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
             Single-case manual reconciliation queue. Review supplier filings and take inline action.
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <select
-            value={selectedClient}
-            onChange={(e) => setSelectedClient(e.target.value)}
-            className="font-mono text-xs border border-ink border-opacity-30 bg-paper px-2 py-1 focus:outline-none focus:border-brass text-ink"
-          >
-            <option value="">All Clients</option>
-            {clients.map(c => (
-              <option key={c.client_gstin} value={c.client_gstin}>{c.client_gstin}</option>
-            ))}
-          </select>
-          <div className="font-mono text-xs text-ink-70">
-            Reviewed: <span className="font-bold text-brass">{auditedCount}</span> / Session
-          </div>
-        </div>
+        {clientPicker}
       </div>
 
       {/* Progress Timeline */}
@@ -266,32 +200,62 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
             <span className="material-symbols-outlined text-sm">zoom_in</span> Compare Ledgers Side-by-Side
           </button>
 
-          {/* Action area — shows confirmation banner while accepting, reviewed state if navigated back */}
-          {acceptBanner === currentCase.reconciliation_id ? (
-            <div className="flex items-center gap-2 px-4 py-2 bg-ink-5 border border-ink border-opacity-20 text-xs font-sans text-ink font-semibold">
-              <span className="material-symbols-outlined text-sm text-brass">check_circle</span>
-              Marked as Reviewed — advancing…
-            </div>
-          ) : acceptedInvoices.has(currentCase.reconciliation_id) ? (
-            <div className="flex items-center gap-2 px-4 py-2 border border-ink border-opacity-15 text-xs font-sans text-ink-55 font-semibold">
-              <span className="material-symbols-outlined text-sm text-ink-35">check_circle</span>
-              Already Reviewed This Session
-            </div>
-          ) : (
-            <div className="flex gap-3">
-              <button type="button" onClick={handleEscalate}
-                className="border border-ink text-ink btn-outline-hover font-sans font-semibold text-xs px-4 py-2">
-                Escalate Discrepancy
-              </button>
-              <button type="button" onClick={handleAccept}
-                disabled={acceptInFlight}
-                className="bg-brass text-paper hover:opacity-95 font-sans font-semibold text-xs px-4 py-2 border border-brass disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
-                Accept Ledger Entry
-              </button>
-            </div>
-          )}
+          <button type="button" onClick={() => {
+            setSelectedInvoice({ reconciliation_id: currentCase.reconciliation_id });
+            setDefaultDraftType('client');
+            setCurrentPage('invoice');
+          }} className="border border-ink px-3 py-2 text-xs">Draft client explanation</button>
+
         </div>
+        <ReviewEditor key={currentCase.reconciliation_id} id={currentCase.reconciliation_id} />
+
       </div>
     </div>
   );
+}
+
+
+function ReviewEditor({ id }) {
+  const result = useScopedData(id, signal => api.getReview(id, signal));
+  if (result.loading) return <p role="status">Loading saved review…</p>;
+  if (result.error) return <p role="alert" className="text-vermillion">{result.error}</p>;
+  return <ReviewForm id={id} initial={result.data} />;
+}
+
+function ReviewForm({ id, initial }) {
+  const [status, setStatus] = useState(initial.status);
+  const [note, setNote] = useState(initial.note);
+  const [feedback, setFeedback] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const request = React.useRef(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function save(event) {
+    event.preventDefault();
+    if (busy) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setFeedback(null);
+    const result = await api.saveReview(id, status, note, controller.signal);
+    if (controller.signal.aborted) return;
+    setBusy(false);
+    setFeedback(result.error ? { error: result.error } : { saved: true });
+  }
+
+  return <form onSubmit={save} className="space-y-3 border-t border-ink/15 pt-3">
+    <label className="block"><span className="label-caps block">Review status</span>
+      <select value={status} onChange={event => { setStatus(event.target.value); setFeedback(null); }} disabled={busy}>
+        <option value="open">Open</option><option value="accepted">Accepted</option><option value="escalated">Escalated</option>
+      </select>
+    </label>
+    <label className="block"><span className="label-caps block">Review note</span>
+      <textarea className="block w-full border border-ink/30 p-2" maxLength={2000} value={note}
+        onChange={event => { setNote(event.target.value); setFeedback(null); }} disabled={busy} />
+    </label>
+    <button className="bg-brass text-ink px-3 py-2 text-xs font-semibold" disabled={busy}>
+      {busy ? 'Saving…' : 'Save review'}
+    </button>
+    {feedback?.error && <p role="alert" className="text-vermillion">{feedback.error}</p>}
+    {feedback?.saved && <p role="status">Review saved.</p>}
+  </form>;
 }

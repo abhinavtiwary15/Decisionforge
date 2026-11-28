@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
-import { useAppData } from '../AppDataContext';
+import { useScopedData } from '../useScopedData';
 import { SkeletonStatStrip, SkeletonTable } from '../components/Skeleton';
 
 // Derive compliance tier from match_rate (same thresholds as before).
@@ -11,34 +11,16 @@ function getTier(matchRate) {
 }
 
 export default function VendorManagement() {
-  const contextData = useAppData();
-
-  const [vendorRegistry, setVendorRegistry] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [fetchError, setFetchError] = useState(null);
-
-  useEffect(() => {
-    async function fetchVendors() {
-      setLoading(true);
-      const { data, error } = await api.getVendorSummary();
-      if (error) {
-        setFetchError(error);
-        setLoading(false);
-        return;
-      }
-      // data is already aggregated per-vendor from BQ; just add the tier.
-      const enriched = (Array.isArray(data) ? data : []).map(v => ({
-        ...v,
-        complianceRate: safeFloat(v.match_rate),
-        tier: getTier(safeFloat(v.match_rate)),
-      }));
-      setVendorRegistry(enriched);
-      setLoading(false);
-    }
-    fetchVendors();
-  }, [contextData]);
+  const result = useScopedData('vendors', signal => api.getVendorSummary('', signal));
+  const loading = result.loading;
+  const fetchError = result.error;
+  const vendorRegistry = (result.data || []).map(vendor => ({
+    ...vendor,
+    complianceRate: safeFloat(vendor.match_rate),
+    tier: getTier(safeFloat(vendor.match_rate)),
+  }));
 
   const filtered = vendorRegistry.filter(v => {
     const s = searchQuery.toLowerCase();

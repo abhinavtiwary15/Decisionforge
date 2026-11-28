@@ -1,67 +1,43 @@
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
+import { useScopedData } from '../useScopedData';
+import { downloadCsv, fetchLedgerRows, ledgerCsv } from '../exports.mjs';
 import { useAppData } from '../AppDataContext';
 
 export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoice }) {
   const contextData = useAppData();
 
-  const [data, setData] = useState(contextData?.defaultRecon?.data || []);
-  const [clients, setClients] = useState(contextData?.clients || []);
+  const clients = contextData?.clients || [];
   const [selectedClient, setSelectedClient] = useState('');
   const [selectedRisk, setSelectedRisk] = useState('');
   const [selectedMismatch, setSelectedMismatch] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [limit] = useState(15);
   const [offset, setOffset] = useState(0);
-  const [total, setTotal] = useState(contextData?.defaultRecon?.total || 0);
-  const [loading, setLoading] = useState(!contextData?.prefetchDone);
-  const [fetchError, setFetchError] = useState(null);
+  const limit = 25;
+  const filters = { client_gstin: selectedClient, risk_label: selectedRisk, mismatch_type: selectedMismatch, search: searchQuery };
+  const filterKey = JSON.stringify(filters);
+  const { data: page, error: fetchError, loading, source } = useScopedData(
+    JSON.stringify([filterKey, offset]), signal => api.getReconciliation({ ...filters, limit, offset }, signal));
+  const data = page?.data || [];
+  const total = page?.total || 0;
+  const [exportResult, setExportResult] = useState(null);
+  const exportController = React.useRef(null);
+  useEffect(() => () => exportController.current?.abort(), [filterKey]);
 
-  useEffect(() => {
-    if (contextData?.prefetchDone) {
-      setClients(contextData.clients || []);
+  async function exportLedger() {
+    exportController.current?.abort();
+    const controller = new AbortController();
+    exportController.current = controller;
+    setExportResult({ filterKey, busy: true });
+    try {
+      const rows = await fetchLedgerRows(api.getReconciliation, filters, controller.signal);
+      if (!controller.signal.aborted) downloadCsv(ledgerCsv(rows), 'DecisionForge_Ledger.csv');
+    } catch (error) {
+      if (!controller.signal.aborted) setExportResult({ filterKey, error: error.message });
+    } finally {
+      if (!controller.signal.aborted) setExportResult(current => ({ ...current, busy: false }));
     }
-  }, [contextData]);
-
-  useEffect(() => {
-    // Skip initial fetch if we already have the default reconciliation prefetch
-    if (
-      contextData?.prefetchDone &&
-      !selectedClient &&
-      !selectedRisk &&
-      !selectedMismatch &&
-      !searchQuery &&
-      offset === 0
-    ) {
-      setData(contextData.defaultRecon?.data || []);
-      setTotal(contextData.defaultRecon?.total || 0);
-      setLoading(false);
-      return;
-    }
-
-    async function fetchLedger() {
-      setLoading(true);
-      setFetchError(null);
-      const { data: lData, error } = await api.getReconciliation({
-        client_gstin: selectedClient,
-        risk_label: selectedRisk,
-        mismatch_type: selectedMismatch,
-        search: searchQuery,
-        limit,
-        offset,
-      });
-      if (error) {
-        setFetchError(error);
-        setData([]);
-        setTotal(0);
-      } else {
-        setData(lData?.data || []);
-        setTotal(lData?.total || 0);
-      }
-      setLoading(false);
-    }
-    fetchLedger();
-  }, [selectedClient, selectedRisk, selectedMismatch, searchQuery, limit, offset, contextData]);
+  }
 
   const handleClientChange  = (e) => { setSelectedClient(e.target.value);  setOffset(0); };
   const handleRiskChange    = (e) => { setSelectedRisk(e.target.value);    setOffset(0); };
@@ -80,8 +56,13 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
             Complete flat table listing of reconciled invoices, matches, and risk assessments.
           </p>
         </div>
+        <button type="button" className="bg-brass text-ink px-4 py-2 text-xs font-semibold disabled:opacity-50"
+          disabled={contextData?.source !== 'live' || source === 'demo' || !total || loading || Boolean(fetchError) ||
+            (exportResult?.filterKey === filterKey && exportResult.busy)}
+          onClick={exportLedger}>Export filtered CSV</button>
       </div>
 
+      {exportResult?.filterKey === filterKey && exportResult.error && <p role="alert">{exportResult.error}</p>}
       {fetchError && (
         <div className="bg-paper border border-vermillion border-opacity-40 p-3">
           <p className="text-xs font-sans font-semibold text-vermillion">Could not load ledger records: {fetchError}</p>
@@ -91,13 +72,13 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
       {/* Filters Strip */}
       <div className="bg-paper p-4 border border-ink border-opacity-15 grid grid-cols-1 md:grid-cols-5 gap-4">
         <div className="flex flex-col gap-1">
-          <label className="label-caps">Search Invoice/Vendor</label>
-          <input type="text" placeholder="Search..." value={searchQuery} onChange={handleSearchChange}
+          <label htmlFor="ledger-search" className="label-caps">Search Invoice/Vendor</label>
+          <input type="text" placeholder="Search..." id="ledger-search" value={searchQuery} onChange={handleSearchChange} maxLength={120}
             className="bg-paper border border-ink border-opacity-35 px-3 py-1 text-xs text-ink focus:outline-none focus:border-brass placeholder-ink placeholder-opacity-40"/>
         </div>
         <div className="flex flex-col gap-1">
-          <label className="label-caps">Client Profile</label>
-          <select value={selectedClient} onChange={handleClientChange}
+          <label htmlFor="ledger-client" className="label-caps">Client Profile</label>
+          <select id="ledger-client" value={selectedClient} onChange={handleClientChange}
             className="bg-paper border border-ink border-opacity-35 px-3 py-1 text-xs text-ink focus:outline-none focus:border-brass">
             <option value="">All Clients</option>
             {(Array.isArray(clients) ? clients : []).map(c => (
@@ -106,8 +87,8 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
           </select>
         </div>
         <div className="flex flex-col gap-1">
-          <label className="label-caps">Risk Priority</label>
-          <select value={selectedRisk} onChange={handleRiskChange}
+          <label htmlFor="ledger-risk" className="label-caps">Risk Priority</label>
+          <select id="ledger-risk" value={selectedRisk} onChange={handleRiskChange}
             className="bg-paper border border-ink border-opacity-35 px-3 py-1 text-xs text-ink focus:outline-none focus:border-brass">
             <option value="">All Risks</option>
             <option value="CRITICAL">Critical</option>
@@ -118,8 +99,8 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
           </select>
         </div>
         <div className="flex flex-col gap-1">
-          <label className="label-caps">Mismatch Type</label>
-          <select value={selectedMismatch} onChange={handleMismatchChange}
+          <label htmlFor="ledger-mismatch" className="label-caps">Mismatch Type</label>
+          <select id="ledger-mismatch" value={selectedMismatch} onChange={handleMismatchChange}
             className="bg-paper border border-ink border-opacity-35 px-3 py-1 text-xs text-ink focus:outline-none focus:border-brass">
             <option value="">All Categories</option>
             <option value="CLEAN_MATCH">Clean Match</option>
