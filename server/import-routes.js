@@ -250,19 +250,24 @@ function registerImportRoutes(routes, directory, tenant) {
     const parsed = row.kind === 'pr' ? await javascript('normalize', staged, req.body.mapping) : staged;
     const allRows = [...parsed.records, ...parsed.flagged_records].sort((a, b) => a.source_row_number - b.source_row_number);
     const declaredMismatch = parsed.section_summary?.sections.B2B.status === 'mismatch';
-    const quarantined = !allRows.length || declaredMismatch || Boolean(staged.unknown_recipient);
+    const invalidItc = row.kind === 'gstr2b' ? parsed.flagged_records.filter(record => record.flag_type === 'INVALID_ITC') : [];
+    const quarantined = !allRows.length || declaredMismatch || Boolean(staged.unknown_recipient) ||
+      (invalidItc.length > 0 && !parsed.records.length);
     const documentId = staged.source_document_hash || row.id;
     const records = staged.unknown_recipient ? allRows : recordsWithSource(row.kind, documentId, row.client, allRows);
-    const unknown = staged.unknown_recipient ? (allRows.length ? allRows : [{}]) : [];
-    const quality_flags = unknown.map((record, index) => ({
+    const flags = staged.unknown_recipient ? (allRows.length ? allRows : [{}]).map(record => ({
+      ...record, flag_type: 'UNKNOWN_RECIPIENT',
+      flag_detail: 'Statement recipient is missing or invalid. The invoice was quarantined.',
+    })) : invalidItc;
+    const quality_flags = flags.map((record, index) => ({
       reconciliation_id: createHash('sha256').update(JSON.stringify([row.client, documentId, index])).digest('hex'),
       client_gstin: row.client,
-      recipient_gstin: null,
+      recipient_gstin: staged.unknown_recipient ? null : row.client,
       vendor_gstin: record.vendor_gstin ?? null,
       invoice_number: record.invoice_number ?? null,
       invoice_date: record.invoice_date ?? null,
-      flag_type: 'UNKNOWN_RECIPIENT',
-      validation_error: 'Statement recipient is missing or invalid. The invoice was quarantined.',
+      flag_type: record.flag_type,
+      validation_error: record.flag_detail,
       source: 'gstr2b',
     }));
     const skipped = parsed.section_summary ? Object.values(parsed.section_summary.unsupported_sections).reduce((sum, count) => sum + count, 0) : 0;

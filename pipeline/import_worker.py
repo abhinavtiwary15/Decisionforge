@@ -22,7 +22,7 @@ def run(action, filename):
         records, flags = reader(filename, summary=summary)
         return {"records": records, "flagged_records": flags, "section_summary": summary, "issues": [
             {"row": row["source_row_number"], "invoice_number": row["invoice_number"],
-             "field": "vendor_gstin", "problem": row["flag_detail"]} for row in flags
+             "field": "itc_available" if row["flag_type"] == "INVALID_ITC" else "vendor_gstin", "problem": row["flag_detail"]} for row in flags
         ]}
     if action == "reconcile":
         with open(filename, encoding="utf-8") as stream:

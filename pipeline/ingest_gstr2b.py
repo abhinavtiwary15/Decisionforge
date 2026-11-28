@@ -277,9 +277,43 @@ TOTAL_FIELDS = {
 }
 
 
-def _taxes(node, invoice):
-    return [_safe_float(_first(node, short, field), field, invoice, None)
-            for field, short in (("cgst", "camt"), ("sgst", "samt"), ("igst", "iamt"))]
+_TAX_FIELDS = (("cgst", "camt"), ("sgst", "samt"), ("igst", "iamt"))
+
+
+def _blank(value):
+    return value is None or isinstance(value, str) and not value.strip()
+
+
+def _taxes(raw, invoice):
+    values, reasons = [], []
+    for (field, _), value in zip(_TAX_FIELDS, raw):
+        amount = _safe_float(value, field, invoice, None)
+        if not _blank(value) and amount is None:
+            reasons.append(f"Malformed {field.upper()} component.")
+        values.append(amount)
+    return values, reasons
+
+
+def _line_credit(detail, wrapper, inherited, components, issues):
+    detail_flag = _eligible(_first(detail, "elg", "eligibility", "itc_avl"))
+    wrapper_flag = _eligible(_first(wrapper, "elg", "eligibility", "itc_avl")) if wrapper is not detail else None
+    if wrapper_flag is not None and (
+        detail_flag is not None and detail_flag != wrapper_flag
+        or detail_flag is None and inherited is not None and inherited != wrapper_flag
+    ):
+        issues.append("Contradictory eligibility flags in the item wrapper.")
+    current = detail_flag if detail_flag is not None else wrapper_flag
+    return _credit(inherited if current is None else current, components)
+
+
+def _check_explicit_credit(raw, amount, eligibility, calculated, issues):
+    if not _blank(raw) and amount is None:
+        issues.append("Malformed explicit ITC amount.")
+    if amount is not None and (
+        eligibility is False and amount != 0
+        or calculated is not None and abs(Decimal(str(calculated)) - Decimal(str(amount))) > Decimal("0.01")
+    ):
+        issues.append("Explicit ITC amount contradicts reported eligibility and tax components.")
 
 
 def _parse_json_b2b(b2b_list, filing_period, recipient_gstin):
@@ -293,20 +327,22 @@ def _parse_json_b2b(b2b_list, filing_period, recipient_gstin):
                 raise ValueError("GSTR-2B exceeds 10,000 B2B invoices.")
             number = _normalise_id(invoice.get("inum") or invoice.get("invoice_number"))
             inherited = _eligible(_first(invoice, "itc_avl", "elg", "eligibility"))
-            lines = invoice.get("itms") or []
-            details = [line.get("itm_det") or line for line in lines] if lines else [invoice]
+            wrappers = invoice.get("itms") or [invoice]
+            details = [line.get("itm_det") or line for line in wrappers]
             taxable = [_safe_float(_first(line, "txval", "taxable_value"), "taxable_value", number, None)
                        for line in details]
-            taxes = [_taxes(line, number) for line in details]
+            parsed = [_taxes([_first(line, short, field) for field, short in _TAX_FIELDS], number) for line in details]
+            taxes = [values for values, _ in parsed]
+            issues = [issue for _, errors in parsed for issue in errors]
+            line_itc = [_line_credit(detail, wrapper, inherited, components, issues)
+                        for detail, wrapper, components in zip(details, wrappers, taxes)]
+            calculated = round(sum(line_itc), 2) if None not in line_itc else None
             explicit_key = next((key for key in ("itc_available", "itc_amount", "itc_amt") if key in invoice), None)
             if explicit_key:
                 itc = _explicit_itc(invoice[explicit_key], number)
+                _check_explicit_credit(invoice[explicit_key], itc, inherited, calculated, issues)
             else:
-                line_itc = []
-                for line, components in zip(details, taxes):
-                    eligibility = _eligible(_first(line, "elg", "eligibility", "itc_avl"))
-                    line_itc.append(_credit(inherited if eligibility is None else eligibility, components))
-                itc = round(sum(line_itc), 2) if None not in line_itc else None
+                itc = calculated
             cgst, sgst, igst = [round(sum(value or 0 for value in component), 2) for component in zip(*taxes)]
             rows.append({
                 "source_row_number": len(rows) + 1,
@@ -317,7 +353,8 @@ def _parse_json_b2b(b2b_list, filing_period, recipient_gstin):
                 "invoice_date": _normalise_date(invoice.get("idt") or invoice.get("invoice_date")),
                 "taxable_value": round(sum(taxable), 2) if None not in taxable else None,
                 "cgst": cgst, "sgst": sgst, "igst": igst,
-                "itc_available": itc,
+                "itc_available": None if issues else itc,
+                "_itc_issues": issues,
                 "filing_period": _normalise_period(invoice.get("fp") or invoice.get("filing_period") or filing_period),
             })
     return rows
@@ -541,14 +578,17 @@ def _worksheet_records(iterator, filing_period):
             continue
         recipient = _recipient((header_recipient, get("recipient_gstin")))
         recipients.append(recipient)
-        taxes = [_safe_float(get(field), field, number, None) for field in ("cgst", "sgst", "igst")]
+        taxes, issues = _taxes([get(field) for field, _ in _TAX_FIELDS], number)
         eligibility = _eligible(get("eligibility"))
         explicit = get("itc_available")
-        if isinstance(explicit, bool) or isinstance(explicit, str) and not re.search(r"\d", explicit):
-            eligibility = _eligible(explicit) if explicit not in (None, "") else eligibility
-            itc = _credit(eligibility, taxes)
-        elif explicit is not None:
+        flag_in_amount = _eligible(explicit) if isinstance(explicit, (str, bool)) else None
+        if flag_in_amount is not None:
+            if eligibility is not None and eligibility != flag_in_amount:
+                issues.append("Contradictory eligibility and availability flags.")
+            itc = _credit(flag_in_amount, taxes)
+        elif not _blank(explicit):
             itc = _explicit_itc(explicit, number)
+            _check_explicit_credit(explicit, itc, eligibility, _credit(eligibility, taxes), issues)
         else:
             itc = _credit(eligibility, taxes)
         rows.append({
@@ -560,7 +600,8 @@ def _worksheet_records(iterator, filing_period):
             "invoice_date": _normalise_date(str(get("invoice_date") or "")[:10]),
             "taxable_value": _safe_float(get("taxable_value"), "taxable_value", number, None),
             "cgst": taxes[0] or 0.0, "sgst": taxes[1] or 0.0, "igst": taxes[2] or 0.0,
-            "itc_available": itc,
+            "itc_available": None if issues else itc,
+            "_itc_issues": issues,
             "filing_period": _normalise_period(get("filing_period") or filing_period),
         })
     recipient = _recipient(recipients)
@@ -620,6 +661,10 @@ def _apply_quality_checks(
     missing_count = [0]
 
     for row in raw_rows:
+        issues = row.pop("_itc_issues", [])
+        if issues:
+            quality_flags.append({**row, "flag_type": "INVALID_ITC", "flag_detail": " ".join(dict.fromkeys(issues))})
+            continue
         if not _flag_gstin(row, quality_flags):
             continue  # row goes to quality_flags only; excluded from financials
         _check_required_fields(row, missing_count)

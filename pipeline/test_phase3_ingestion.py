@@ -122,3 +122,22 @@ def test_legacy_xls_header_positions(tmp_path):
         "invoice_number": "Invoice", "vendor_gstin": "GSTIN", "taxable_value": "Taxable", "igst": "IGST",
     })
     assert result["records"][0]["igst"] == 180
+
+def test_phase6_quarantines_original_180_180_90_cases():
+    invoices = [
+        {"elg": "N", "txval": 1000, "itc_available": 180},
+        {"elg": "Y", "itms": [{"elg": "N", "itm_det": {"txval": 1000, "camt": 90, "samt": 90}}]},
+        {"elg": "Y", "itms": [{"itm_det": {"txval": 1000, "camt": 90, "samt": "unavailable"}}]},
+    ]
+    data = {"gstin": CLIENT, "fp": "032026", "b2b": [{"ctin": VENDOR, "inv": [
+        {"inum": f"CASE-{index}", "idt": "2026-03-10", **row} for index, row in enumerate(invoices)
+    ]}]}
+    records, flags = ingest_json(data)
+    print("clean available ITC:", [row["itc_available"] for row in records],
+          "quarantine:", [(row["flag_type"], row["flag_detail"]) for row in flags])
+    assert not records
+    assert len(flags) == 3
+    assert all(row["flag_type"] == "INVALID_ITC" and row["itc_available"] is None for row in flags)
+    assert "eligibility" in flags[0]["flag_detail"].lower()
+    assert "eligibility" in flags[1]["flag_detail"].lower()
+    assert "sgst" in flags[2]["flag_detail"].lower()
