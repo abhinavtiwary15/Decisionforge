@@ -5,6 +5,7 @@ import argparse
 import csv
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 PR_FIELDS = (
@@ -21,14 +22,28 @@ B_FIELDS = (
 )
 
 
+def normalized_rows(path, fields):
+    accepted_missing = {"source_row_number", "recipient_gstin"}
+    names = [column for column, _ in fields]
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        header = reader.fieldnames or []
+        if len(set(header)) != len(header) or set(header) - set(names) or set(names) - set(header) - accepted_missing:
+            raise ValueError(f"{path} does not match the expected CSV header.")
+        for ordinal, row in enumerate(reader, 1):
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError(f"{path} contains a malformed CSV record at row {ordinal + 1}.")
+            row["source_row_number"] = row.get("source_row_number") or str(ordinal)
+            yield [row.get(name, "") for name in names]
+
+
 def validate_inputs(dataset, inputs):
     if not re.fullmatch(r"[A-Za-z0-9_]+", dataset) or dataset.lower() == "gst_notices":
         raise ValueError("Specify a separate staging dataset. The gst_notices dataset is excluded.")
-    for file, _, fields in inputs:
-        with file.open(newline="", encoding="utf-8-sig") as handle:
-            header = next(csv.reader(handle), None)
-        if header != [column for column, _ in fields]:
-            raise ValueError(f"{file} does not match the expected CSV header.")
+    for file, table, fields in inputs:
+        count = sum(1 for _ in normalized_rows(file, fields))
+        print(f"{table}: {count} CSV rows validated.")
+
 
 
 def main():
@@ -49,7 +64,7 @@ def main():
         parser.error(str(error))
 
     if not args.apply:
-        print("Validated both CSV headers. No load jobs submitted.")
+        print("Validated both CSV files. No load jobs submitted.")
         return
 
     from google.cloud import bigquery
@@ -62,9 +77,15 @@ def main():
             source_format=bigquery.SourceFormat.CSV,
             write_disposition=bigquery.WriteDisposition.WRITE_EMPTY,
         )
-        with file.open("rb") as handle:
-            job = client.load_table_from_file(handle, f"{args.project}.{args.dataset}.{table}", job_config=config)
-            job.result()
+        with TemporaryDirectory(prefix="decisionforge-loader-") as scratch:
+            migrated = Path(scratch) / "staging.csv"
+            with migrated.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.writer(handle)
+                writer.writerow([name for name, _ in fields])
+                writer.writerows(normalized_rows(file, fields))
+            with migrated.open("rb") as handle:
+                job = client.load_table_from_file(handle, f"{args.project}.{args.dataset}.{table}", job_config=config)
+                job.result()
         print(f"{table}: loaded {job.output_rows} rows into staging.")
 
 

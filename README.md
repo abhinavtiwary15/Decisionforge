@@ -60,6 +60,10 @@ Set runtime environment variables before deploying to Vercel. `GET /api/health` 
 
 Firm tokens are bearer credentials with client-level access. A token holder can see the clients on its allowlist and update their review state. Shared firm tokens provide no per-person attribution, SSO, MFA, or automatic expiry. Revoke or rotate tokens by changing the environment and restarting or redeploying the app. The in-memory limit runs per instance. Use an edge rate limit for deployment-wide enforcement.
 
+The staging loader accepts the checked-in Purchase Register and GSTR-2B CSVs at all three scales. Run
+`python pipeline/load_bq_data.py --project audit-fixture --dataset audit_staging --pr data/purchase_register_500.csv --gstr2b data/gstr2b_500.csv`
+to verify them without cloud access. Legacy files gain stable source ordinals during migration. Legacy statements have no recipient metadata, so their recipient stays blank until you can backfill from authoritative statement metadata. They are unsuitable for financial matching before that backfill. The CI pytest suite checks all three scale pairs.
+
 The canonical BigQuery view SQL and recipient migration are documented in [docs/DECISIONS.md](docs/DECISIONS.md). `python scripts/recreate_all_views.py` prints the view migration for review. Run migrations separately with an authorized operator and verify access before enabling customer data.
 
 CSV and PDF exports use the active data scope. The included Noto Sans Devanagari font is distributed under its bundled SIL Open Font License. [Font source](https://github.com/google/fonts/tree/main/ofl/notosansdevanagari)
