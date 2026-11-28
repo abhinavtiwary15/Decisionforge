@@ -53,6 +53,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
   const context = useAppData();
   const clients = context?.clients || [];
   const disabled = context.session.imports_enabled === false;
+  const [period, setPeriod] = useState('');
   const [client, setClient] = useState('');
   const [kind, setKind] = useState('pr');
   const [file, setFile] = useState(null);
@@ -127,7 +128,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
         if (signal.aborted) return;
         if (saved.error) return setError(saved.error);
       }
-      const response = await api.commitImport(job.client_gstin, job.import_id, mapping, signal);
+      const response = await api.commitImport(job.client_gstin, job.import_id, mapping, signal, job.kind === 'pr' && period ? period : undefined);
       if (signal.aborted) return;
       if (response.error) return setError(response.error);
       setJob(response.data);
@@ -185,6 +186,11 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
             <button type="button" className={buttonClass} disabled={busy || !lookupId.trim() || !client.trim()} onClick={lookup}>Check status</button>
           </div>
         )}
+        {job?.status === 'staged' && job.kind === 'pr' && <label className="block">
+          Filing period (optional if all invoice dates are in the same month)
+          <input type="month" className={inputClass} value={period} onChange={event => setPeriod(event.target.value)} />
+        </label>}
+        {job?.filing_period && <p>Filing period: {job.filing_period}</p>}
         {job && (
           <section className="space-y-4 border border-ink/20 bg-paper p-4">
             <p role="status" className="font-semibold">{STATUS[job.status]}</p>

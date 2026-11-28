@@ -14,6 +14,7 @@ const TYPES = {
   '.xls': ['application/vnd.ms-excel', 'application/x-ole-storage', 'application/octet-stream'],
   '.json': ['application/json', 'text/json', 'text/plain', 'application/octet-stream'],
 };
+const PERIOD = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const upload = multer({ storage: multer.memoryStorage(), limits: {
   fileSize: MAX_FILE_BYTES, files: 1, parts: 2, fields: 0, headerPairs: 30,
@@ -226,6 +227,19 @@ function registerImportRoutes(routes, directory, tenant) {
     return res.json({ success: true });
   }));
 
+  function filingPeriod(kind, parsed, rows, requested) {
+    if (requested !== undefined && (typeof requested !== 'string' || !PERIOD.test(requested))) {
+      throw new ImportError('filing_period must be YYYY-MM.');
+    }
+    const periods = new Set(rows.map(row => kind === 'pr' ? row.invoice_date?.slice(0, 7) : row.filing_period));
+    if (kind === 'pr' && requested) return requested;
+    if (kind === 'gstr2b' && requested && (periods.size !== 1 || !periods.has(requested))) {
+      throw new ImportError('The requested period does not match the statement period.', 422);
+    }
+    const period = periods.size === 1 ? [...periods][0] : null;
+    return typeof period === 'string' && PERIOD.test(period) ? period : null;
+  }
+
   routes.post('/purchase-register/ingest', enabled, handle(async (req, res) => {
     const row = load(req, req.body?.import_id);
     if (row.status !== 'staged') return res.json(describe(row));
@@ -241,6 +255,7 @@ function registerImportRoutes(routes, directory, tenant) {
         skipped,
         issues_count: parsed.issues.length },
       issues: parsed.issues,
+      filing_period: filingPeriod(row.kind, parsed, allRows, req.body.filing_period),
       ...(parsed.section_summary ? { section_summary: parsed.section_summary } : {}),
     }, quarantined);
     if (!committed) throw new ImportError('Import not found or expired.', 404);

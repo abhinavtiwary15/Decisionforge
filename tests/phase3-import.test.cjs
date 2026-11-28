@@ -201,9 +201,9 @@ test('C01 expired job leases resume committed work without stale worker overwrit
   const store = openImportStore(directory, 'lease');
   try {
     const register = store.stage(client, 'pr', {}, null);
-    store.commit(client, register.id, [{ invoice_number: 'ONE' }], {}, false);
+    store.commit(client, register.id, [{ invoice_number: 'ONE' }], { filing_period: '2026-03' }, false);
     const statement = store.stage(client, 'gstr2b', {}, null);
-    store.commit(client, statement.id, [{ invoice_number: 'ONE' }], {}, false);
+    store.commit(client, statement.id, [{ invoice_number: 'ONE' }], { filing_period: '2026-03' }, false);
     const now = Date.now();
     const previous = store.claim(now);
     assert.equal(previous.id, statement.id);

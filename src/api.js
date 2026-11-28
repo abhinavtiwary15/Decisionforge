@@ -99,8 +99,8 @@ export const api = {
   savePRMapping: (client_gstin, import_id, mapping, signal) =>
     apiPost('/api/purchase-register/save-mapping', { client_gstin, import_id, mapping }, false, signal),
 
-  commitImport: (client_gstin, import_id, mapping, signal) =>
-    apiPost('/api/purchase-register/ingest', { client_gstin, import_id, mapping }, false, signal),
+  commitImport: (client_gstin, import_id, mapping, signal, filing_period) =>
+    apiPost('/api/purchase-register/ingest', { client_gstin, import_id, mapping, filing_period }, false, signal),
 
   getImport: (clientGstin, id, signal) =>
     apiFetch(`/api/imports/${encodeURIComponent(id)}?client_gstin=${encodeURIComponent(clientGstin)}`, signal),

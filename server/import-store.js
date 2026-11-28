@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const STAGE_TTL = 30 * 60 * 1000;
 const LEASE = 60 * 1000;
+const PERIOD = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const decode = value => value === null || value === undefined ? null : JSON.parse(value);
 
 function openImportStore(directory, tenant) {
@@ -42,6 +43,16 @@ function openImportStore(directory, tenant) {
     }
   }
 
+  transaction(() => {
+    const columns = db.prepare('PRAGMA table_info(imports)').all();
+    if (!columns.some(column => column.name === 'filing_period')) {
+      db.exec('ALTER TABLE imports ADD COLUMN filing_period TEXT');
+      db.exec(`UPDATE imports SET status = 'awaiting_counterpart', counterpart_id = NULL,
+        lease_token = NULL, lease_until = NULL WHERE status IN ('queued', 'reconciling')`);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS import_period ON imports(tenant, client, filing_period, kind, committed_at)');
+  });
+
   function get(client, id) {
     return db.prepare('SELECT * FROM imports WHERE tenant = ? AND client = ? AND id = ?').get(tenant, client, id);
   }
@@ -78,16 +89,17 @@ function openImportStore(directory, tenant) {
       if (!row || row.status !== 'staged') return row;
       const now = Date.now();
       if (row.expires_at <= now) return null;
-      const other = db.prepare(`
-        SELECT id FROM imports WHERE tenant = ? AND client = ? AND kind != ?
+      const period = typeof report.filing_period === 'string' && PERIOD.test(report.filing_period) ? report.filing_period : null;
+      const other = period && db.prepare(`
+        SELECT id FROM imports WHERE tenant = ? AND client = ? AND kind != ? AND filing_period = ?
         AND status IN ('awaiting_counterpart', 'queued', 'reconciling', 'completed', 'failed')
         ORDER BY committed_at DESC, rowid DESC LIMIT 1
-      `).get(tenant, client, row.kind);
+      `).get(tenant, client, row.kind, period);
       const status = quarantined ? 'quarantined' : other ? 'queued' : 'awaiting_counterpart';
       db.prepare(`
-        UPDATE imports SET status = ?, committed_at = ?, counterpart_id = ?, records_json = ?,
+        UPDATE imports SET status = ?, committed_at = ?, counterpart_id = ?, filing_period = ?, records_json = ?,
           report_json = ?, staged_json = NULL, expires_at = NULL WHERE tenant = ? AND client = ? AND id = ?
-      `).run(status, now, quarantined ? null : other?.id ?? null, JSON.stringify(records), JSON.stringify(report), tenant, client, id);
+      `).run(status, now, quarantined ? null : other?.id ?? null, period, JSON.stringify(records), JSON.stringify(report), tenant, client, id);
       return get(client, id);
     });
   }
@@ -135,6 +147,7 @@ function publicImport(row) {
     status: row.status,
     committed_at: row.committed_at,
     counterpart_id: row.counterpart_id,
+    filing_period: row.filing_period,
     expires_at: row.expires_at,
     ...(report || {}),
     ...(row.error ? { reconciliation_error: row.error } : {}),
