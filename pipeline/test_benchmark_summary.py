@@ -39,3 +39,38 @@ def test_benchmark_cli_sources_compile_and_share_summary_format():
     assert "write_summary(output_path" in runner
     assert "read_summary(csv_path)" in charts
     assert "CANONICAL" not in charts
+
+def test_phase6_current_benchmark_matches_canonical_500_scale(tmp_path, monkeypatch):
+    try:
+        import pandas
+    except ImportError as error:
+        import sys
+        if sys.platform == "win32" and "Application Control policy" in str(error):
+            pytest.skip(str(error))
+        raise
+    from pipeline import benchmark_cpu_vs_gpu as benchmark
+    from pipeline.generate_synthetic_data import main
+    import sys
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["generate_synthetic_data.py", "--count", "500", "--seed", "42"])
+    main()
+    pr = tmp_path / "data/purchase_register_500.csv"
+    b = tmp_path / "data/gstr2b_500.csv"
+    actual = benchmark.run_reconciliation(pandas, pandas.read_csv(pr, dtype=str), pandas.read_csv(b, dtype=str))
+    count = benchmark.assert_current_parity(actual, actual.copy(), pr, b)
+    print("Current scorer and dataframe paths agree on", count, "rows.")
+    assert count >= 485
+
+
+def test_phase6_gpu_measurement_places_barriers_on_both_sides():
+    from pipeline.benchmark_cpu_vs_gpu import measure
+    events = []
+    times = iter([10, 12])
+
+    def clock():
+        events.append("clock")
+        return next(times)
+
+    assert measure(lambda: events.append("run"), lambda: events.append("sync"), clock=clock) == 2
+    print("Measurement:", events)
+    assert events == ["sync", "clock", "run", "sync", "clock"]

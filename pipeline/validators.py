@@ -53,6 +53,8 @@ _GSTIN_RE = re.compile(
 # Indian states/UTs currently assigned: 01-37.
 _VALID_STATE_CODES: frozenset[str] = frozenset(f"{n:02d}" for n in range(1, 38))
 
+GSTIN_PATTERN = r"^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$"
+
 GSTIN_LENGTH: int = 15
 
 

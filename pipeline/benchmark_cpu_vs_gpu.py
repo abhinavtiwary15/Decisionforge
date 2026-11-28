@@ -1,329 +1,169 @@
 #!/usr/bin/env python3
-"""
-benchmark_cpu_vs_gpu.py
+"""Benchmark current financial classification and reconciliation on pandas and cuDF."""
 
-Benchmarks the GST ITC reconciliation pipeline on CPU (pandas) vs GPU (cudf).
-
-Usage:
-    python benchmark_cpu_vs_gpu.py <purchase_register_csv> <gstr2b_csv>
-
-Example:
-    python benchmark_cpu_vs_gpu.py data/purchase_register_50000.csv data/gstr2b_50000.csv
-
-The script:
-  1. Loads both CSVs using the specified library (pandas or cudf).
-  2. Performs a full outer join on vendor_gstin + invoice_number.
-  3. Classifies each row into a mismatch_type using the same logic as the
-     BigQuery `reconciliation_matches` view (bigquery_views.sql).
-  4. Computes itc_at_risk per row:
-       - total_itc_claimed  when mismatch_type is MISSING_IN_2B or AMOUNT_MISMATCH
-       - 0                  otherwise
-  5. Groups by client_gstin and sums itc_at_risk.
-  6. Repeats each pipeline 3 times, records individual and average runtimes.
-  7. Prints a formatted results table.
-  8. Saves mean timings and provenance to data/benchmark_results.csv.
-
-Notes:
-  - cudf must be installed and a CUDA GPU must be present. If not, the script
-    exits immediately with a clear error rather than silently falling back.
-  - Designed to run unmodified inside a Colab notebook cell.
-"""
-
-import sys
-import time
 import argparse
-import os
+import csv
+from pathlib import Path
+import time
 
-from benchmark_summary import write_summary
-
-
-# ---------------------------------------------------------------------------
-# Guard: cudf must be importable before we do anything else.
-# ---------------------------------------------------------------------------
 try:
-    import cudf
-    CUDF_AVAILABLE = True
+    from .benchmark_summary import write_summary
+    from .risk_scorer import score_dataset
+    from .validators import GSTIN_PATTERN
 except ImportError:
-    CUDF_AVAILABLE = False
+    from benchmark_summary import write_summary
+    from risk_scorer import score_dataset
+    from validators import GSTIN_PATTERN
 
-if not CUDF_AVAILABLE:
-    print(
-        "\n[ERROR] cudf is not installed or could not be imported.\n"
-        "  Install it via the RAPIDS installer for your CUDA version:\n"
-        "    pip install cudf-cu12 --extra-index-url https://pypi.nvidia.com\n"
-        "  (replace cu12 with your CUDA version, e.g. cu11 for CUDA 11.x)\n"
-        "  cudf requires an NVIDIA GPU with a supported CUDA toolkit.\n"
-        "  This script will not fall back to pandas-only to ensure a fair benchmark.\n",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
-import pandas as pd
-
-# ---------------------------------------------------------------------------
-# Constants — must match BigQuery reconciliation_matches classification logic
-# ---------------------------------------------------------------------------
-AMOUNT_TOLERANCE = 100.0  # ₹100 threshold for clean-match tolerance
+KEYS = ["client_gstin", "vendor_gstin", "invoice_number"]
+MONEY = ["taxable_value", "cgst", "sgst", "igst"]
+OUTPUT = ["invoice_id", "gstr2b_id", "mismatch_type", "flag_type", "risk_label", "itc_at_risk"]
+MONTH = r"^[0-9]{4}-(0[1-9]|1[0-2])$"
 
 
-# ---------------------------------------------------------------------------
-# Core reconciliation function — library-agnostic (works for pandas and cudf)
-# ---------------------------------------------------------------------------
+def _ordered(lib, frame, side):
+    is_pr = side == "p"
+    id_field = "invoice_id" if is_pr else "gstr2b_id"
+    amount = "total_itc_claimed" if is_pr else "itc_available"
+    frame = frame.copy()
+    if not is_pr:
+        frame = frame.rename(columns={"recipient_gstin": "client_gstin"})
+    for key in KEYS:
+        frame[key] = frame[key].fillna("").astype(str).str.strip().str.upper()
+    for column in [*MONEY, amount]:
+        if column not in frame:
+            frame[column] = ""
+        values = frame[column].fillna("").astype(str).str.strip()
+        frame[column] = values.where(values.str.match(r"^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)$"), None).astype("float64")
+    if "source_row_number" not in frame:
+        frame["source_row_number"] = None
+    frame["source_row_number"] = frame["source_row_number"].astype("float64")
+    frame = frame.sort_values([*KEYS, "source_row_number", "invoice_date", id_field], na_position="last").reset_index(drop=True)
+    frame[side + "_rank"] = frame.groupby(KEYS, sort=False).cumcount() + 1
+    valid = frame["client_gstin"].str.match(GSTIN_PATTERN) & frame["vendor_gstin"].str.match(GSTIN_PATTERN) & (frame["invoice_number"] != "")
+    frame["pair_slot"] = (side + frame.index.to_series().astype(str)).where(~(valid & (frame[side + "_rank"] == 1)), "canonical")
+    extras = ["filing_period"] if not is_pr else []
+    return frame[[*KEYS, "pair_slot", id_field, side + "_rank", "invoice_date", *MONEY, amount, *extras]]
+
+
+def _invoice_month(values):
+    text = values.fillna("").astype(str).str.strip()
+    candidate = text.str.match(r"^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}$")
+    parts = text.where(candidate, "0-0-0").str.split("-", expand=True)
+    if not len(text):
+        return text
+    year, month, day = (parts[index].astype("int32") for index in range(3))
+    leap = (year % 4 == 0) & ((year % 100 != 0) | (year % 400 == 0))
+    max_day = (month * 0 + 31).where(~month.isin([4, 6, 9, 11]), 30)
+    max_day = max_day.where(month != 2, 28 + leap.astype("int32"))
+    valid = candidate & (year > 0) & month.between(1, 12) & (day >= 1) & (day <= max_day)
+    return (parts[0] + "-" + parts[1].str.zfill(2)).where(valid, "")
+
+
 def run_reconciliation(lib, pr_df, gstr2b_df):
-    """
-    Executes the full reconciliation pipeline using the provided dataframe library.
-
-    Steps:
-      1. Count duplicates in the purchase register (DUPLICATE_CLAIM detection).
-      2. Full outer join PR and GSTR-2B on vendor_gstin + invoice_number.
-      3. Classify mismatch_type for each row.
-      4. Compute itc_at_risk.
-      5. Group by client_gstin and sum itc_at_risk.
-
-    Parameters
-    ----------
-    lib : module
-        Either `pandas` or `cudf` — both expose the same DataFrame API used here.
-    pr_df : DataFrame
-        Purchase Register dataframe (loaded with `lib`).
-    gstr2b_df : DataFrame
-        GSTR-2B dataframe (loaded with `lib`).
-
-    Returns
-    -------
-    DataFrame
-        Summary grouped by client_gstin with total itc_at_risk.
-    """
-
-    # --- Step 1: Mark duplicate invoices in the purchase register.
-    # A DUPLICATE_CLAIM is when the same invoice_number + client_gstin + vendor_gstin
-    # appears more than once in the purchase register.
-    dup_counts = (
-        pr_df.groupby(["client_gstin", "invoice_number", "vendor_gstin"])
-        .size()
-        .reset_index()
-    )
-    dup_counts.columns = ["client_gstin", "invoice_number", "vendor_gstin", "dup_count"]
-    pr_df = pr_df.merge(dup_counts, on=["client_gstin", "invoice_number", "vendor_gstin"], how="left")
-
-    # --- Step 2: Full outer join on vendor_gstin + invoice_number.
-    # Suffix _pr = purchase register side, _2b = GSTR-2B side.
-    merged = pr_df.merge(
-        gstr2b_df,
-        on=["vendor_gstin", "invoice_number"],
-        how="outer",
-        suffixes=("_pr", "_2b"),
-    )
-
-    # --- Step 3: Compute derived difference columns used in classification.
-    # ABS(taxable_value_pr - taxable_value_2b)
-    merged["taxable_diff"] = (
-        merged["taxable_value_pr"].fillna(0) - merged["taxable_value_2b"].fillna(0)
-    ).abs()
-
-    # total tax on PR side: cgst + sgst + igst (= total_itc_claimed already, but recompute for clarity)
-    merged["total_tax_pr"] = (
-        merged["cgst_pr"].fillna(0) + merged["sgst_pr"].fillna(0) + merged["igst_pr"].fillna(0)
-    )
-    # total tax on 2B side: cgst + sgst + igst (= itc_available already)
-    merged["total_tax_2b"] = (
-        merged["cgst_2b"].fillna(0) + merged["sgst_2b"].fillna(0) + merged["igst_2b"].fillna(0)
-    )
-    merged["tax_diff"] = (merged["total_tax_pr"] - merged["total_tax_2b"]).abs()
-
-    # Flags used in the CASE expression below
-    pr_exists  = merged["invoice_id"].notna()    # PR side present
-    b_exists   = merged["gstr2b_id"].notna()     # 2B side present
-    is_dup     = merged.get("dup_count", 0) > 1  # Duplicate in PR (col may not exist on 2B-only rows)
-    amounts_ok = (merged["taxable_diff"] <= AMOUNT_TOLERANCE) & (merged["tax_diff"] <= AMOUNT_TOLERANCE)
-
-    # --- Replicate the GSTR-2B filing_period == YYYY-MM of invoice_date check.
-    # invoice_date_pr is a date; extract YYYY-MM string for comparison with filing_period.
-    # Both pandas and cudf support dt accessor.
-    try:
-        merged["invoice_ym"] = (
-            merged["invoice_date_pr"]
-            .astype("datetime64[ms]")
-            .dt.strftime("%Y-%m")
-        )
-    except Exception:
-        # Fallback: treat as string and take first 7 chars
-        merged["invoice_ym"] = merged["invoice_date_pr"].astype(str).str[:7]
-
-    filing_period_col = "filing_period" if "filing_period" in merged.columns else None
-    if filing_period_col:
-        same_period = merged["filing_period"].fillna("") == merged["invoice_ym"].fillna("")
-    else:
-        same_period = lib.Series([False] * len(merged), dtype=bool)
-
-    # --- Step 3 (continued): Classify mismatch_type.
-    # Priority order matches the BigQuery CASE WHEN logic:
-    #   1. DUPLICATE_CLAIM (PR side, dup_count > 1)
-    #   2. MISSING_IN_2B  (PR side only)
-    #   3. MISSING_IN_REGISTER (2B side only)
-    #   4. CLEAN_MATCH    (both, amounts within tolerance, same period)
-    #   5. TIMING_DIFFERENCE (both, amounts within tolerance, period off by 1 month)
-    #   6. AMOUNT_MISMATCH (both, but amounts differ > ₹100)
-    conditions = [
-        pr_exists & is_dup,                               # DUPLICATE_CLAIM
-        pr_exists & ~b_exists,                            # MISSING_IN_2B
-        ~pr_exists & b_exists,                            # MISSING_IN_REGISTER
-        pr_exists & b_exists & amounts_ok & same_period,  # CLEAN_MATCH
-        pr_exists & b_exists & amounts_ok & ~same_period, # TIMING_DIFFERENCE (amounts match, period off)
-    ]
-    choices = [
-        "DUPLICATE_CLAIM",
-        "MISSING_IN_2B",
-        "MISSING_IN_REGISTER",
-        "CLEAN_MATCH",
-        "TIMING_DIFFERENCE",
-    ]
-
-    # numpy/cupy select equivalent — use pandas/cudf where() chaining
-    # Build the mismatch_type column with a priority cascade
-    mismatch = lib.Series(["AMOUNT_MISMATCH"] * len(merged), dtype="object")
-    # Apply in reverse priority so the highest-priority overwrites last
-    for cond, choice in zip(reversed(conditions), reversed(choices)):
-        mismatch = mismatch.where(~cond, other=choice)
-    merged["mismatch_type"] = mismatch
-
-    # --- Step 4: Compute itc_at_risk.
-    at_risk_types = {"MISSING_IN_2B", "AMOUNT_MISMATCH"}
-    merged["itc_at_risk"] = merged["total_itc_claimed"].fillna(0).where(
-        merged["mismatch_type"].isin(at_risk_types), other=0.0
-    )
-
-    # --- Step 5: Group by client_gstin and sum itc_at_risk.
-    summary = (
-        merged.groupby("client_gstin", dropna=False)["itc_at_risk"]
-        .sum()
-        .reset_index()
-    )
-    return summary
+    p, b = _ordered(lib, pr_df, "p"), _ordered(lib, gstr2b_df, "b")
+    rows = p.merge(b, on=[*KEYS, "pair_slot"], how="outer", suffixes=("_p", "_b"))
+    left, right = rows["p_rank"].notna(), rows["b_rank"].notna()
+    pi, bi = rows["total_itc_claimed"], rows["itc_available"]
+    pt, bt = rows["taxable_value_p"], rows["taxable_value_b"]
+    pr_period = _invoice_month(rows["invoice_date_p"])
+    b_period = rows["filing_period"].fillna("").str.strip()
+    flag = rows["pair_slot"].astype(str).where(rows["pair_slot"].isna(), "")
+    flag = flag.mask(right & (~b_period.str.match(MONTH) | (b_period.str.slice(0, 4) == "0000") | (left & (pr_period == ""))), "UNKNOWN_PERIOD")
+    flag = flag.mask((left & (pt.isna() | pi.isna())) | (right & (bt.isna() | bi.isna())), "UNKNOWN_AMOUNT")
+    flag = flag.mask(rows["invoice_number"] == "", "UNKNOWN_INVOICE")
+    flag = flag.mask(~rows["client_gstin"].str.match(GSTIN_PATTERN), "UNKNOWN_RECIPIENT")
+    flag = flag.mask(~rows["vendor_gstin"].str.match(GSTIN_PATTERN), "INVALID_GSTIN")
+    credit = (pi.fillna(0) < 0) | (bi.fillna(0) < 0)
+    for column in [f"{name}_{side}" for name in MONEY for side in ("p", "b")]:
+        credit |= rows[column].fillna(0) < 0
+    mismatch = flag.where(flag.isna(), "TIMING_DIFFERENCE")
+    mismatch = mismatch.mask(pr_period == b_period, "CLEAN_MATCH")
+    mismatch = mismatch.mask(((pt - bt).abs().round(9) > 100) | ((pi - bi).abs().round(9) > 100), "AMOUNT_MISMATCH")
+    mismatch = mismatch.mask(~left, "MISSING_IN_REGISTER").mask(~right, "MISSING_IN_2B")
+    mismatch = mismatch.mask(rows["p_rank"].fillna(0) > 1, "DUPLICATE_CLAIM")
+    mismatch = mismatch.mask((flag != "") | credit, "")
+    risk = mismatch.where(mismatch == "", "LOW")
+    risk = risk.mask(mismatch == "CLEAN_MATCH", "NONE")
+    medium = mismatch.isin(["AMOUNT_MISMATCH", "DUPLICATE_CLAIM"])
+    risk = risk.mask(medium, "MEDIUM")
+    risk = risk.mask((mismatch == "MISSING_IN_2B") | ((mismatch == "AMOUNT_MISMATCH") & (pi > 25000)), "HIGH")
+    risk = risk.mask((mismatch == "MISSING_IN_2B") & (pi > 50000), "CRITICAL")
+    rows["mismatch_type"], rows["flag_type"], rows["risk_label"] = mismatch, flag, risk
+    rows["itc_at_risk"] = pi.where(medium | (mismatch == "MISSING_IN_2B"), 0).fillna(0)
+    return rows[OUTPUT]
 
 
-# ---------------------------------------------------------------------------
-# Timing harness
-# ---------------------------------------------------------------------------
-def time_pipeline(lib, pr_path, gstr2b_path, n_runs=3, label="pandas"):
-    """
-    Runs the full reconciliation pipeline `n_runs` times, returning individual
-    and average wall-clock seconds.
-
-    The CSV loading is included inside the timed region so that cudf's
-    GPU transfer overhead (which is part of the real-world cost) is measured.
-
-    Parameters
-    ----------
-    lib : module
-        pandas or cudf.
-    pr_path : str
-        Path to the Purchase Register CSV file.
-    gstr2b_path : str
-        Path to the GSTR-2B CSV file.
-    n_runs : int
-        Number of timed repetitions.
-    label : str
-        Label for progress messages.
-
-    Returns
-    -------
-    tuple[list[float], float]
-        (individual_times_sec, average_time_sec)
-    """
-    run_times = []
-    for i in range(1, n_runs + 1):
-        print(f"  [{label}] Run {i}/{n_runs} ...", end=" ", flush=True)
-        t0 = time.perf_counter()
-
-        # Load CSVs inside the timed region (includes IO + GPU transfer for cudf)
-        pr_df    = lib.read_csv(pr_path,    dtype={"filing_period": str, "invoice_date": str})
-        gstr2b_df = lib.read_csv(gstr2b_path, dtype={"filing_period": str, "invoice_date": str})
-
-        _result = run_reconciliation(lib, pr_df, gstr2b_df)
-
-        elapsed = time.perf_counter() - t0
-        run_times.append(elapsed)
-        print(f"{elapsed:.4f}s")
-
-    avg = sum(run_times) / len(run_times)
-    return run_times, avg
+def _signature(rows):
+    return sorted(tuple(str(row.get(key) or "") for key in OUTPUT[:-1]) +
+                  (round(float(row["itc_at_risk"]), 8),) for row in rows)
 
 
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
+def assert_current_parity(cpu_frame, gpu_frame, purchase, statement):
+    def load(path):
+        with open(path, encoding="utf-8-sig", newline="") as handle:
+            return list(csv.DictReader(handle))
+    canonical = _signature([vars(row) for row in score_dataset(load(purchase), load(statement))])
+    cpu = _signature(cpu_frame.fillna({column: "" for column in OUTPUT[:-1]}).to_dict("records"))
+    gpu = _signature(gpu_frame.fillna({column: "" for column in OUTPUT[:-1]}).to_dict("records"))
+    if cpu != canonical or gpu != canonical:
+        raise ValueError("Dataframe results did not match the canonical scorer. No timings were published.")
+    return len(canonical)
+
+
+def measure(workload, sync, *, clock=time.perf_counter):
+    sync()
+    started = clock()
+    workload()
+    sync()
+    return clock() - started
+
+
 def main():
-    parser = argparse.ArgumentParser(
-        description="Benchmark GST ITC reconciliation: pandas (CPU) vs cudf (GPU)."
-    )
-    parser.add_argument(
-        "purchase_register",
-        help="Path to the Purchase Register CSV file.",
-    )
-    parser.add_argument(
-        "gstr2b",
-        help="Path to the GSTR-2B CSV file.",
-    )
-    parser.add_argument(
-        "--runs",
-        type=int,
-        default=3,
-        help="Number of timed repetitions per backend (default: 3).",
-    )
-    parser.add_argument(
-        "--output",
-        default="data/benchmark_results.csv",
-        help="Path for the benchmark results CSV (default: data/benchmark_results.csv).",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("purchase_register", type=Path)
+    parser.add_argument("gstr2b", type=Path)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--output", default="data/benchmark_results.csv")
     args = parser.parse_args()
-
-    pr_path     = args.purchase_register
-    gstr2b_path = args.gstr2b
-    n_runs      = args.runs
+    if args.runs < 1:
+        parser.error("--runs must be positive.")
+    try:
+        import cudf
+        import cupy
+        import pandas
+    except ImportError as error:
+        parser.exit(1, f"Benchmark unavailable: {error}. A CUDA-enabled cuDF and CuPy environment is required.\n")
+    paths = (args.purchase_register, args.gstr2b)
+    for path in paths:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            names = next(csv.reader(handle))
+            recipient = "client_gstin" if path == paths[0] else "recipient_gstin"
+            if recipient not in names:
+                parser.error("Use recipient-aware synthetic data from generate_synthetic_data.py.")
     output_path = args.output
 
-    # Quick sanity check on input files
-    for path in (pr_path, gstr2b_path):
-        if not os.path.exists(path):
-            print(f"[ERROR] File not found: {path}", file=sys.stderr)
-            sys.exit(1)
+    def run(lib):
+        return run_reconciliation(lib, *(lib.read_csv(path, dtype=str, keep_default_na=False) for path in paths))
 
-    # Row count (from pandas, once, not timed)
-    row_count = len(pd.read_csv(pr_path, usecols=["invoice_id"]))
-    print(f"\nPurchase Register row count: {row_count:,}")
-    print(f"Running {n_runs} timed iteration(s) per backend.\n")
-
-    # --- pandas benchmark
-    print("=== pandas (CPU) ===")
-    pandas_times, pandas_avg = time_pipeline(pd, pr_path, gstr2b_path, n_runs=n_runs, label="pandas")
-
-    # --- cudf benchmark
-    print("\n=== cudf (GPU) ===")
-    cudf_times, cudf_avg = time_pipeline(cudf, pr_path, gstr2b_path, n_runs=n_runs, label="cudf")
-
-    # --- Compute speedup
-    speedup = pandas_avg / cudf_avg if cudf_avg > 0 else float("inf")
-
-    # --- Print results table
-    col_w = 22
-    print("\n" + "=" * 80)
-    print("BENCHMARK RESULTS")
-    print("=" * 80)
-    print(f"{'Metric':<{col_w}} {'pandas (CPU)':>{col_w}} {'cudf (GPU)':>{col_w}}")
-    print("-" * 80)
-    for i, (pt, ct) in enumerate(zip(pandas_times, cudf_times), start=1):
-        print(f"  Run {i} (sec):{'':<{col_w - 10}} {pt:>{col_w}.4f} {ct:>{col_w}.4f}")
-    print("-" * 80)
-    print(f"{'Average (sec)':<{col_w}} {pandas_avg:>{col_w}.4f} {cudf_avg:>{col_w}.4f}")
-    print(f"{'Speedup Factor':>{col_w + 1}} {'':>{col_w}} {speedup:>{col_w}.2f}x")
-    print("=" * 80)
-    print(f"\nRow count used: {row_count:,}")
-    print(f"pandas avg: {pandas_avg:.4f}s  |  cudf avg: {cudf_avg:.4f}s  |  GPU speedup: {speedup:.2f}x\n")
-
-    write_summary(output_path, row_count, pandas_avg, cudf_avg)
-
-    print(f"Results saved to: {output_path}")
+    sync = cupy.cuda.runtime.deviceSynchronize
+    cpu = run(pandas)
+    sync()
+    gpu = run(cudf)
+    sync()
+    count = assert_current_parity(cpu, gpu.to_pandas(), *paths)
+    print("Warm-up and canonical parity passed:", count, "rows")
+    times = {"pandas": [], "cudf": []}
+    engines = [(pandas, lambda: None), (cudf, sync)]
+    for run_number in range(args.runs):
+        for lib, barrier in engines if run_number % 2 == 0 else reversed(engines):
+            elapsed = measure(lambda: run(lib), barrier)
+            times[lib.__name__].append(elapsed)
+            print(lib.__name__, run_number + 1, f"{elapsed:.6f}s")
+    with paths[0].open(encoding="utf-8-sig", newline="") as handle:
+        rows = sum(1 for _ in csv.DictReader(handle))
+    write_summary(output_path, rows, *(sum(times[name]) / args.runs for name in ("pandas", "cudf")))
+    print("Wrote measured timings to", output_path)
 
 
 if __name__ == "__main__":
