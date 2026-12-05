@@ -25,14 +25,34 @@ Thumbs.db
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+.venv/
+venv/
+env/
 
 scratch/
+tmp/
 
 .env*
 !.env.example
 
+# Local SQLite databases and WAL files
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
 # Local import database (contains client financial data)
 data/local-imports/
 
-# Local review database (contains client notes)
+# Local review, case, and outreach state directories
 data/local-reviews/
+data/local-cases/
+data/local-outreach/
+
+# Local backup and offboarding archives
+backups/
+*.backup/
+.decisionforge-offboard-*/

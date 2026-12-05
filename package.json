@@ -19,6 +19,11 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:browser": "node --test tests/browser/phase5.test.cjs",
+    "test:agent": "node --test tests/agent-close-e2e.test.cjs",
+    "test:pilot": "node --test tests/pilot-deployment.cjs",
+    "pilot:scorecard": "node scripts/pilot-scorecard.cjs",
+    "demo:agent": "node scripts/agent-demo.cjs",
+    "test:demo": "node --test tests/browser/agent-demo.cjs",
     "screenshots": "node scripts/screenshot_pages.js"
   },
   "keywords": [],
