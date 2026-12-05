@@ -630,3 +630,86 @@ test('F-014 nil-return GSTR-2B (b2b: []) commits without quarantine and reconcil
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('F-007 materialized SQLite results paginate and point-lookup without parsing all period result_json blobs', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-f007-'));
+  const { openImportStore } = require('../server/import-store');
+  const store = openImportStore(path.join(dir, 'imports'), 'f007-tenant');
+  t.after(async () => {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const rows = Array.from({ length: 30 }, (_, i) => ({
+    reconciliation_id: (i + 1).toString(16).padStart(64, '0'),
+    client_gstin: client,
+    vendor_gstin: vendor,
+    vendor_name: 'Vendor ' + i,
+    invoice_number: 'INV-' + i,
+    mismatch_type: i % 2 === 0 ? 'MISSING_IN_2B' : 'CLEAN_MATCH',
+    risk_label: i % 2 === 0 ? 'HIGH' : 'NONE',
+    itc_at_risk: i % 2 === 0 ? (1000 + i) : 0,
+    flag_type: null,
+  }));
+  const pr = store.stage(client, 'pr', { headers: ['a'], rows: [] }, 's1');
+  const b = store.stage(client, 'gstr2b', { records: [] }, 's2');
+  store.commit(client, pr.id, [], { filing_period: '2026-03', summary: {} }, false);
+  const bCommitted = store.commit(client, b.id, [], { filing_period: '2026-03', summary: {} }, false);
+  assert.equal(bCommitted.status, 'queued');
+  const job = store.claim();
+  assert.ok(store.finish(job.id, job.lease, { rows, summary: { total: 30 } }, null));
+
+  let parseCalls = 0;
+  const origParse = JSON.parse;
+  t.mock.method(JSON, 'parse', function (...args) {
+    parseCalls++;
+    return origParse.apply(this, args);
+  });
+
+  const page = store.reconciliationPage([client], { limit: 2, offset: 1 });
+  assert.equal(page.blocked, false);
+  assert.equal(page.total, 30);
+  assert.equal(page.data.length, 2);
+  assert.ok(parseCalls <= 2, `Expected JSON.parse <= 2 times for limit=2 page, got ${parseCalls}`);
+
+  parseCalls = 0;
+  const single = store.findLocalRow([client], rows[10].reconciliation_id);
+  assert.equal(single.invoice_number, 'INV-10');
+  assert.equal(parseCalls, 1, `Expected 1 JSON.parse for point lookup, got ${parseCalls}`);
+});
+
+test('F-008 replacing a quarantined upload clears stale quality flags from data-quality and quality export', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-f008-'));
+  const server = await start(dir);
+  try {
+    const prStage = await upload(server, 'register.csv', 'text/csv', csv);
+    await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: prStage.body.import_id, mapping }));
+
+    const bad2b = { ...b2b };
+    delete bad2b.gstin;
+    const qStage = await upload(server, 'missing.json', 'application/json', JSON.stringify(bad2b), 'gstr2b');
+    const qIngest = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: qStage.body.import_id }));
+    assert.equal(qIngest.body.status, 'quarantined');
+
+    const before = await server.request('/data-quality?source=local&client_gstin=' + client);
+    assert.equal(before.status, 200);
+    assert.deepEqual(before.body.data.map(f => f.flag_type), ['UNKNOWN_RECIPIENT']);
+
+    // Now upload a valid GSTR-2B for the same client & filing period -> should supersede quarantined flags
+    const goodStage = await upload(server, 'fixed.json', 'application/json', JSON.stringify(b2b), 'gstr2b');
+    const goodIngest = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: goodStage.body.import_id }));
+    assert.equal(goodIngest.status, 202);
+    assert.equal((await waitForResult(server, goodIngest.body.import_id)).status, 'completed');
+
+    const after = await server.request('/data-quality?source=local&client_gstin=' + client);
+    assert.equal(after.status, 200);
+    assert.deepEqual(after.body.data, []);
+
+    const exportQuality = await server.request('/exports?type=quality&source=local&client_gstin=' + client);
+    assert.equal(exportQuality.status, 200);
+    assert.equal(exportQuality.body.total, 0);
+  } finally {
+    await server.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

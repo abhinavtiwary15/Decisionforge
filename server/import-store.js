@@ -51,6 +51,28 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
       document_hash TEXT NOT NULL,
       PRIMARY KEY (request_id, kind)
     );
+    CREATE TABLE IF NOT EXISTS reconciliation_results (
+      import_id TEXT NOT NULL REFERENCES imports(id),
+      tenant TEXT NOT NULL,
+      client_gstin TEXT NOT NULL,
+      filing_period TEXT NOT NULL,
+      reconciliation_id TEXT NOT NULL,
+      mismatch_type TEXT,
+      risk_label TEXT,
+      itc_at_risk REAL NOT NULL DEFAULT 0,
+      flag_type TEXT,
+      invoice_number TEXT,
+      vendor_gstin TEXT,
+      vendor_name TEXT,
+      statement_import_id TEXT REFERENCES imports(id),
+      purchase_import_id TEXT REFERENCES imports(id),
+      row_json TEXT NOT NULL,
+      PRIMARY KEY (import_id, reconciliation_id)
+    );
+    CREATE INDEX IF NOT EXISTS recon_results_page
+      ON reconciliation_results(tenant, import_id, risk_label, itc_at_risk, reconciliation_id);
+    CREATE INDEX IF NOT EXISTS recon_results_lookup
+      ON reconciliation_results(tenant, client_gstin, reconciliation_id);
   `);
 
   function transaction(action) {
@@ -65,6 +87,36 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
     }
   }
 
+  function materializeRun(run, parsed, scoredAt) {
+    const statementImportId = run.kind === 'gstr2b' ? run.id : run.counterpart_id ?? null;
+    const purchaseImportId = run.kind === 'pr' ? run.id : run.counterpart_id ?? null;
+    const insert = db.prepare(`
+      INSERT OR REPLACE INTO reconciliation_results (
+        import_id, tenant, client_gstin, filing_period, reconciliation_id,
+        mismatch_type, risk_label, itc_at_risk, flag_type,
+        invoice_number, vendor_gstin, vendor_name,
+        statement_import_id, purchase_import_id, row_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const row of parsed.rows || []) {
+      const enriched = {
+        ...row,
+        scored_at: scoredAt ?? null,
+        local_filing_period: run.filing_period,
+        statement_import_id: statementImportId,
+        purchase_import_id: purchaseImportId,
+        data_source: 'imported_locally',
+      };
+      insert.run(
+        run.id, tenant, row.client_gstin ?? run.client, run.filing_period ?? '',
+        row.reconciliation_id, row.mismatch_type ?? null, row.risk_label ?? null,
+        Number(row.itc_at_risk) || 0, row.flag_type ?? null,
+        row.invoice_number ?? null, row.vendor_gstin ?? null, row.vendor_name ?? null,
+        statementImportId, purchaseImportId, JSON.stringify(enriched)
+      );
+    }
+  }
+
   transaction(() => {
     const columns = db.prepare('PRAGMA table_info(imports)').all();
     if (!columns.some(column => column.name === 'filing_period')) {
@@ -73,6 +125,16 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
         lease_token = NULL, lease_until = NULL WHERE status IN ('queued', 'reconciling')`);
     }
     db.exec('CREATE INDEX IF NOT EXISTS import_period ON imports(tenant, client, filing_period, kind, committed_at)');
+    const unmaterialized = db.prepare(`
+      SELECT id, client, kind, filing_period, counterpart_id, result_json FROM imports
+      WHERE tenant = ? AND status = 'completed' AND result_json IS NOT NULL
+        AND json_array_length(result_json, '$.rows') > 0
+        AND NOT EXISTS (SELECT 1 FROM reconciliation_results r WHERE r.import_id = imports.id)
+    `).all(tenant);
+    for (const run of unmaterialized) {
+      const parsed = decode(run.result_json);
+      if (parsed?.rows?.length) materializeRun(run, parsed, parsed.scored_at ?? null);
+    }
   });
 
   function get(client, id) {
@@ -207,37 +269,114 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
   }
 
   function finish(id, lease, result, error) {
-    return db.prepare(`
-      UPDATE imports SET status = ?, result_json = ?, error = ?, lease_token = NULL, lease_until = NULL
-      WHERE id = ? AND tenant = ? AND lease_token = ? AND status = 'reconciling'
-    `).run(error ? 'failed' : 'completed', result === null ? null : JSON.stringify({ ...result, scored_at: new Date().toISOString() }),
-      error, id, tenant, lease).changes === 1;
+    return transaction(() => {
+      const run = db.prepare(`SELECT id, client, kind, filing_period, counterpart_id FROM imports
+        WHERE id = ? AND tenant = ? AND lease_token = ? AND status = 'reconciling'`).get(id, tenant, lease);
+      if (!run) return false;
+      const scoredAt = new Date().toISOString();
+      const updated = db.prepare(`
+        UPDATE imports SET status = ?, result_json = ?, error = ?, lease_token = NULL, lease_until = NULL
+        WHERE id = ? AND tenant = ? AND lease_token = ? AND status = 'reconciling'
+      `).run(error ? 'failed' : 'completed', result === null ? null : JSON.stringify({ ...result, scored_at: scoredAt }),
+        error, id, tenant, lease).changes === 1;
+      if (updated && !error && result !== null) {
+        db.prepare('DELETE FROM reconciliation_results WHERE tenant = ? AND client_gstin = ? AND filing_period = ?')
+          .run(tenant, run.client, run.filing_period ?? '');
+        materializeRun(run, result, scoredAt);
+      }
+      return updated;
+    });
   }
 
-  function completedRows(clients) {
-    return db.prepare(`WITH ranked AS (
-      SELECT id, client, kind, status, filing_period, result_json, counterpart_id,
+  const ACTIVE_RUNS_CTE = `
+    WITH ranked AS (
+      SELECT id, client, kind, status, filing_period, counterpart_id,
         ROW_NUMBER() OVER (PARTITION BY client, filing_period, kind ORDER BY committed_at DESC, rowid DESC) AS version
       FROM imports
       WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
         AND filing_period IS NOT NULL AND committed_at IS NOT NULL
+    ),
+    active_runs AS (
+      SELECT run.id
+      FROM ranked run
+      JOIN ranked source ON source.id = run.counterpart_id AND source.client = run.client
+        AND source.filing_period = run.filing_period AND source.kind <> run.kind
+      WHERE run.version = 1 AND source.version = 1 AND run.status = 'completed'
+        AND source.status NOT IN ('quarantined', 'failed')
     )
-    SELECT run.result_json, run.filing_period,
-      CASE WHEN run.kind = 'gstr2b' THEN run.id ELSE source.id END AS statement_import_id,
-      CASE WHEN run.kind = 'pr' THEN run.id ELSE source.id END AS purchase_import_id
-    FROM ranked run JOIN ranked source ON source.id = run.counterpart_id AND source.client = run.client
-      AND source.filing_period = run.filing_period AND source.kind <> run.kind
-    WHERE run.version = 1 AND source.version = 1 AND run.status = 'completed'
-      AND source.status NOT IN ('quarantined', 'failed')
-    ORDER BY run.filing_period, run.client`)
-      .all(tenant, JSON.stringify(clients)).flatMap(run => {
-        const result = decode(run.result_json);
-        return result.rows.map(row => ({
-          ...row, scored_at: result.scored_at ?? null, local_filing_period: run.filing_period,
-          statement_import_id: run.statement_import_id, purchase_import_id: run.purchase_import_id,
-          data_source: 'imported_locally',
-        }));
-      });
+  `;
+
+  function isBlocked(clients) {
+    return Boolean(db.prepare(`SELECT 1 FROM (
+      SELECT status, ROW_NUMBER() OVER (
+        PARTITION BY client, filing_period, kind ORDER BY committed_at DESC, rowid DESC
+      ) AS version FROM imports
+      WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
+        AND filing_period IS NOT NULL AND committed_at IS NOT NULL
+    ) WHERE version = 1 AND status IN ('quarantined', 'failed') LIMIT 1`).get(tenant, JSON.stringify(clients)));
+  }
+
+  function completedRows(clients) {
+    return db.prepare(`
+      ${ACTIVE_RUNS_CTE}
+      SELECT r.row_json FROM reconciliation_results r
+      WHERE r.tenant = ? AND r.import_id IN (SELECT id FROM active_runs)
+      ORDER BY r.filing_period, r.client_gstin, r.reconciliation_id
+    `).all(tenant, JSON.stringify(clients), tenant).map(row => decode(row.row_json));
+  }
+
+  function findLocalRow(clients, reconciliationId, { includeQuality = false } = {}) {
+    const found = db.prepare(`
+      ${ACTIVE_RUNS_CTE}
+      SELECT r.row_json FROM reconciliation_results r
+      WHERE r.tenant = ? AND r.client_gstin IN (SELECT value FROM json_each(?))
+        AND r.reconciliation_id = ? AND r.import_id IN (SELECT id FROM active_runs)
+        AND (r.risk_label IS NOT NULL OR (? = 1 AND r.flag_type = 'UNKNOWN_AMOUNT'))
+      LIMIT 1
+    `).get(tenant, JSON.stringify(clients), tenant, JSON.stringify(clients), reconciliationId, includeQuality ? 1 : 0);
+    return found ? decode(found.row_json) : null;
+  }
+
+  function reconciliationPage(clients, { client_gstin, risk_label, mismatch_type, search, exclude_clean, type, limit = 25, offset = 0 } = {}) {
+    return transaction(() => {
+      if (isBlocked(clients)) return { blocked: true, total: 0, data: [] };
+      const conditions = ['r.tenant = ?', 'r.import_id IN (SELECT id FROM active_runs)', 'r.risk_label IS NOT NULL'];
+      const filterArgs = [tenant];
+      if (client_gstin) {
+        conditions.push('r.client_gstin = ?');
+        filterArgs.push(client_gstin);
+      }
+      if (risk_label) {
+        conditions.push('r.risk_label = ?');
+        filterArgs.push(risk_label);
+      }
+      if (mismatch_type) {
+        conditions.push('r.mismatch_type = ?');
+        filterArgs.push(mismatch_type);
+      }
+      if (exclude_clean || type === 'detailed') {
+        conditions.push("r.mismatch_type != 'CLEAN_MATCH'");
+      }
+      if (search) {
+        const escaped = '%' + String(search).toLowerCase().replace(/[\\%_]/g, '\\$&') + '%';
+        conditions.push("(LOWER(COALESCE(r.invoice_number, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(r.vendor_gstin, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(r.vendor_name, '')) LIKE ? ESCAPE '\\')");
+        filterArgs.push(escaped, escaped, escaped);
+      }
+      const where = conditions.join(' AND ');
+      const scopeArgs = [tenant, JSON.stringify(clients), ...filterArgs];
+      const { total } = db.prepare(`
+        ${ACTIVE_RUNS_CTE}
+        SELECT COUNT(*) AS total FROM reconciliation_results r WHERE ${where}
+      `).get(...scopeArgs);
+      const rows = db.prepare(`
+        ${ACTIVE_RUNS_CTE}
+        SELECT r.row_json FROM reconciliation_results r WHERE ${where}
+        ORDER BY CASE r.risk_label WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 3 WHEN 'NONE' THEN 4 ELSE 5 END,
+          r.itc_at_risk DESC, r.reconciliation_id ASC
+        LIMIT ? OFFSET ?
+      `).all(...scopeArgs, limit, offset);
+      return { blocked: false, total, data: rows.map(row => decode(row.row_json)) };
+    });
   }
 
   function importExceptions(clients, offset) {
@@ -254,23 +393,42 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
 
   function reconciliationSnapshot(clients) {
     return transaction(() => {
-      const blocked = db.prepare(`SELECT 1 FROM (
-        SELECT status, ROW_NUMBER() OVER (
-          PARTITION BY client, filing_period, kind ORDER BY committed_at DESC, rowid DESC
-        ) AS version FROM imports
-        WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
-          AND filing_period IS NOT NULL AND committed_at IS NOT NULL
-      ) WHERE version = 1 AND status IN ('quarantined', 'failed') LIMIT 1`).get(tenant, JSON.stringify(clients));
-      return { blocked: Boolean(blocked), rows: blocked ? [] : completedRows(clients) };
+      const blocked = isBlocked(clients);
+      return { blocked, rows: blocked ? [] : completedRows(clients) };
     });
   }
 
   function qualityFlags(clients) {
-    return db.prepare(`SELECT flag.value AS item FROM imports
-      JOIN json_each(imports.report_json, '$.quality_flags') AS flag
-      WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
-      ORDER BY imports.committed_at DESC, CAST(flag.key AS INTEGER)`)
-      .all(tenant, JSON.stringify(clients)).map(row => decode(row.item));
+    return db.prepare(`
+      WITH ranked AS (
+        SELECT committed_at, rowid, report_json,
+          ROW_NUMBER() OVER (
+            PARTITION BY client, COALESCE(filing_period, id), kind
+            ORDER BY committed_at DESC, rowid DESC
+          ) AS version
+        FROM imports
+        WHERE tenant = ? AND client IN (SELECT value FROM json_each(?))
+          AND committed_at IS NOT NULL
+      )
+      SELECT flag.value AS item
+      FROM ranked
+      JOIN json_each(ranked.report_json, '$.quality_flags') AS flag
+      WHERE ranked.version = 1
+      ORDER BY ranked.committed_at DESC, ranked.rowid DESC, CAST(flag.key AS INTEGER)
+    `).all(tenant, JSON.stringify(clients)).map(row => decode(row.item));
+  }
+
+  function qualitySnapshot(clients) {
+    return transaction(() => [
+      ...qualityFlags(clients),
+      ...db.prepare(`
+        ${ACTIVE_RUNS_CTE}
+        SELECT r.row_json FROM reconciliation_results r
+        WHERE r.tenant = ? AND r.import_id IN (SELECT id FROM active_runs) AND r.flag_type IS NOT NULL
+        ORDER BY r.filing_period, r.client_gstin, r.reconciliation_id
+      `).all(tenant, JSON.stringify(clients), tenant)
+        .map(row => { const parsed = decode(row.row_json); return { ...parsed, source: parsed.gstin_source }; }),
+    ]);
   }
 
   function periodInputs(clients, keys, includeResults = false) {
@@ -287,9 +445,8 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
   }
 
   return { get, prune, stage, receiveIntake, intakeReceipts, mapping, saveMapping, commit, reconciliationFor, claim, finish,
-    mappingApproval, approveMapping, qualityFlags, completedRows, periodInputs, importExceptions, reconciliationSnapshot,
-    qualitySnapshot: clients => transaction(() => [...qualityFlags(clients), ...completedRows(clients)
-      .filter(row => row.flag_type).map(row => ({ ...row, source: row.gstin_source }))]),
+    mappingApproval, approveMapping, qualityFlags, completedRows, findLocalRow, reconciliationPage, periodInputs, importExceptions, reconciliationSnapshot,
+    qualitySnapshot,
     close: () => db.close() };
 }
 

@@ -405,6 +405,18 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
       if (!store && !existsSync(path.join(directory, 'imports.sqlite'))) return [];
       return getStore().completedRows(clients);
     },
+    findLocalRow(req, reconciliationId, options) {
+      const clients = localScope(req);
+      if (!clients) return null;
+      if (!store && !existsSync(path.join(directory, 'imports.sqlite'))) return null;
+      return getStore().findLocalRow(clients, reconciliationId, options);
+    },
+    reconciliationPage(req, query) {
+      const clients = localScope(req);
+      if (!clients) return null;
+      return store || existsSync(path.join(directory, 'imports.sqlite'))
+        ? getStore().reconciliationPage(clients, query) : { blocked: false, total: 0, data: [] };
+    },
     reconciliationSnapshot(req) {
       const clients = localScope(req);
       if (!clients) return null;

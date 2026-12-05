@@ -530,12 +530,11 @@ function createApp(options = {}) {
   routes.get('/reconciliation', async (req, res) => {
     const { client_gstin, risk_label, mismatch_type, limit, offset, search, exclude_clean } = req.inputs;
     if (req.inputs.source === 'local') {
-      const local = imports.reconciliationSnapshot(req);
+      const local = imports.reconciliationPage(req, req.inputs);
       if (!local) return forbidden(res);
       if (local.blocked) return localImportBlocked(res);
-      const matching = filterLocalRows(local.rows, req.inputs);
-      return res.json({ data: matching.slice(offset, offset + limit).map(withExplanation),
-        total: matching.length, limit, offset, source: 'imported_locally' });
+      return res.json({ data: local.data.map(withExplanation),
+        total: local.total, limit, offset, source: 'imported_locally' });
     }
     if (demoMode()) {
       const matching = fixtures(req, MOCK_RECONCILIATION).filter(row =>
@@ -571,8 +570,7 @@ function createApp(options = {}) {
 
   async function findInvoice(req, reconciliation_id, { localOnly = false, includeQuality = false, includeArchived = false } = {}) {
     if (demoMode()) return fixtures(req, MOCK_RECONCILIATION).find(row => row.reconciliation_id === reconciliation_id);
-    const local = imports.completedRows(req)?.find(row => row.reconciliation_id === reconciliation_id &&
-      (row.risk_label || (includeQuality && row.flag_type === 'UNKNOWN_AMOUNT')));
+    const local = imports.findLocalRow(req, reconciliation_id, { includeQuality });
     if (local) return local;
     if (includeArchived) {
       const archived = app.locals.caseOutreach.archivedEvidence(req, reconciliation_id);

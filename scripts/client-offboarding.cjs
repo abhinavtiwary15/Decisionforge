@@ -23,8 +23,8 @@ const deletionOrder = {
     ['firm_memory_versions', clientScope], ['cases', clientScope], ['close_periods', clientScope],
   ],
   'local-imports/imports.sqlite': [
-    ['intake_receipts', importMembers], ['intake_documents', importScope], ['mapping_approvals', importScope],
-    ['mappings', importScope], ['imports', importScope],
+    ['reconciliation_results', importMembers], ['intake_receipts', importMembers], ['intake_documents', importScope],
+    ['mapping_approvals', importScope], ['mappings', importScope], ['imports', importScope],
   ],
   'local-reviews/reviews.sqlite': [['reviews', clientScope]],
 };
