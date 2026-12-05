@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { useAppData } from '../AppDataContext';
 import { pageHash } from '../routes.mjs';
 import ClosePackPanel from './ClosePackPanel';
 import IntakeRequestsPanel from './IntakeRequestsPanel';
@@ -166,40 +167,48 @@ function PeriodCard({ period, canManage, edit, handoff }) {
 }
 
 export default function FirmCloseBoard() {
+  const appData = useAppData();
+  const isDemo = appData?.source === 'demo';
+  const waitingForSource = Boolean(appData) && !appData.prefetchDone;
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
   const [state, setState] = useState(null);
   const [editing, setEditing] = useState(null);
 
   useEffect(() => {
+    if (waitingForSource || isDemo) return;
     const controller = new AbortController();
     api.getClosePeriods(offset, controller.signal).then(result => {
       if (!controller.signal.aborted) setState({ ...result, offset, revision });
     });
     return () => controller.abort();
-  }, [offset, revision]);
+  }, [offset, revision, waitingForSource, isDemo]);
 
-  const current = state?.offset === offset && state.revision === revision ? state : null;
+  const current = !waitingForSource && state?.offset === offset && state.revision === revision ? state : null;
   const data = current?.data;
   return (
     <div className="space-y-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-fraunces text-3xl font-bold">Firm Close Board</h1>
         <a href={pageHash('quarantine')} className={button}>Review import exceptions</a>
-        {data?.can_manage && <button type="button" className={button} onClick={() => setEditing({})}>Add close period</button>}
+        {!isDemo && data?.can_manage && <button type="button" className={button} onClick={() => setEditing({})}>Add close period</button>}
       </header>
-      {!current && <p role="status">Loading close periods…</p>}
-      {current?.error && <p role="alert" className="text-vermillion">{current.error}</p>}
-      {data && !data.data.length && <p className="body-secondary">No close periods on this page.</p>}
-      {editing && data && <AssignmentForm clients={data.clients} editing={editing}
-        key={editing.work?.id || editing.period?.id || 'new'} close={() => setEditing(null)}
-        saved={() => { setEditing(null); setRevision(value => value + 1); }} />}
-      {data?.data.map(period => <PeriodCard period={period} key={period.id} canManage={data.can_manage}
-        edit={() => setEditing({ period })} handoff={work => setEditing({ period, work })} />)}
-      {data && (offset > 0 || data.next_offset !== null) && <nav aria-label="Close board pages" className="flex gap-2">
-        <button type="button" className={button} disabled={offset === 0} onClick={() => setOffset(offset - 25)}>Previous</button>
-        <button type="button" className={button} disabled={data.next_offset === null} onClick={() => setOffset(data.next_offset)}>Next</button>
-      </nav>}
+      {isDemo ? (
+        <p role="status" className="body-secondary border border-ink/15 bg-paper p-4">Firm close board is not available in demo mode.</p>
+      ) : <>
+        {!current && <p role="status">Loading close periods…</p>}
+        {current?.error && <p role="alert" className="text-vermillion">{current.error}</p>}
+        {data && !data.data.length && <p className="body-secondary">No close periods on this page.</p>}
+        {editing && data && <AssignmentForm clients={data.clients} editing={editing}
+          key={editing.work?.id || editing.period?.id || 'new'} close={() => setEditing(null)}
+          saved={() => { setEditing(null); setRevision(value => value + 1); }} />}
+        {data?.data.map(period => <PeriodCard period={period} key={period.id} canManage={data.can_manage}
+          edit={() => setEditing({ period })} handoff={work => setEditing({ period, work })} />)}
+        {data && (offset > 0 || data.next_offset !== null) && <nav aria-label="Close board pages" className="flex gap-2">
+          <button type="button" className={button} disabled={offset === 0} onClick={() => setOffset(offset - 25)}>Previous</button>
+          <button type="button" className={button} disabled={data.next_offset === null} onClick={() => setOffset(data.next_offset)}>Next</button>
+        </nav>}
+      </>}
     </div>
   );
 }

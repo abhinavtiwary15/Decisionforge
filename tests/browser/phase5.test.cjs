@@ -406,3 +406,122 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   console.log('Chrome client upload page rendered the scoped receipt without a firm session.');
   console.log('Browser Chrome downloads:', csv.length, 'CSV bytes,', pdf.length, 'PDF bytes and embedded font');
 });
+
+test('F-048 demo mode skips unavailable endpoints with calm states and zero console errors on every demo route', { timeout: 45000 }, async t => {
+  const { token, user, demoClients } = require('../access-fixtures.cjs');
+  const { createApp } = require('../../server/app');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-demo-browser-'));
+  const prior = {
+    DEMO_MODE: process.env.DEMO_MODE,
+    VERCEL: process.env.VERCEL,
+    DECISIONFORGE_SERVE_WEB: process.env.DECISIONFORGE_SERVE_WEB,
+    DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+    DECISIONFORGE_IMPORT_DIR: process.env.DECISIONFORGE_IMPORT_DIR,
+    DECISIONFORGE_CASE_DIR: process.env.DECISIONFORGE_CASE_DIR,
+    DECISIONFORGE_REVIEW_DIR: process.env.DECISIONFORGE_REVIEW_DIR,
+    ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON,
+  };
+  process.env.DEMO_MODE = 'true';
+  delete process.env.VERCEL;
+  process.env.DECISIONFORGE_SERVE_WEB = 'true';
+  process.env.DECISIONFORGE_DATA_DIR = dir;
+  process.env.DECISIONFORGE_IMPORT_DIR = path.join(dir, 'imports');
+  process.env.DECISIONFORGE_CASE_DIR = path.join(dir, 'cases');
+  process.env.DECISIONFORGE_REVIEW_DIR = path.join(dir, 'reviews');
+  process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'demo-firm', demoClients)]);
+
+  const app = createApp({ dataDir: dir });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+    app.locals.close?.();
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_PATH || (process.platform === 'win32'
+      ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/usr/bin/google-chrome'),
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  t.after(() => page.close().catch(() => {}));
+  await page.setViewport({ width: 1280, height: 900 });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const reqUrl = request.url();
+    if (reqUrl.startsWith(origin)) return request.continue();
+    if (reqUrl.startsWith('https://fonts.googleapis.com/')) {
+      return request.respond({ status: 200, contentType: 'text/css', body: '' });
+    }
+    return request.abort();
+  });
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const badResponses = [];
+  const requestedPaths = [];
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  page.on('pageerror', error => pageErrors.push(error.message));
+  page.on('response', res => {
+    const pathname = new URL(res.url()).pathname;
+    if (pathname.startsWith('/api/')) requestedPaths.push(`${res.status()} ${pathname}`);
+    if (res.status() >= 400) badResponses.push(`${res.status()} ${pathname}`);
+  });
+
+  const recon = await fetch(origin + '/api/reconciliation?limit=1', {
+    headers: { Authorization: 'Bearer ' + token },
+  }).then(r => r.json());
+  const demoId = recon.data[0].reconciliation_id;
+
+  const visible = async text => {
+    try {
+      await page.waitForFunction(value =>
+        document.body.innerText.toLowerCase().includes(value.toLowerCase()), { timeout: 7000 }, text);
+    } catch (error) {
+      throw new Error('Waiting for ' + text + ' at ' + await page.evaluate(() => location.hash) + ': ' +
+        await page.evaluate(() => document.body.innerText.slice(-1500)), { cause: error });
+    }
+  };
+
+  await page.goto(origin + '/#/dashboard');
+  await visible('Sign in to DecisionForge');
+  await page.type('[type=password]', token);
+  await page.click('button[type=submit], form button');
+  await visible('DEMO DATA');
+
+  const routes = [
+    ['dashboard', 'GST Reconciliation Console'],
+    ['close', 'Firm close board is not available in demo mode'],
+    ['quarantine', 'Import exceptions are not available in demo mode'],
+    ['risk', 'High Risk'],
+    ['ledger', 'Reconciliation Ledger'],
+    ['mismatch', 'Review status saving is not available in demo mode'],
+    ['vendor', 'Vendor Compliance Registry'],
+    ['upload', 'Imports are disabled'],
+    ['reports', 'Reports'],
+    ['invoice/' + demoId, recon.data[0].invoice_number],
+  ];
+
+  for (const [route, marker] of routes) {
+    await page.evaluate(r => { location.hash = '#/' + r; }, route);
+    await visible(marker);
+    await delay(150);
+  }
+
+  assert.deepEqual(badResponses, [], `Unexpected HTTP >= 400 responses: ${badResponses.join(', ')}`);
+  assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
+  assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
+  assert.equal(requestedPaths.some(p => p.includes('/api/close-periods')), false);
+  assert.equal(requestedPaths.some(p => p.includes('/api/import-exceptions')), false);
+  assert.equal(requestedPaths.some(p => p.includes('/api/reconciliation/review')), false);
+  console.log('Demo browser F-048 passed across all routes with zero console errors.');
+});

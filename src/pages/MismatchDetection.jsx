@@ -216,8 +216,16 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
 
 
 function ReviewEditor({ id }) {
-  const result = useScopedData(id, signal => api.getReview(id, signal));
-  if (result.loading) return <p role="status">Loading saved review…</p>;
+  const appData = useAppData();
+  const isDemo = appData?.source === 'demo';
+  const waitingForSource = Boolean(appData) && !appData.prefetchDone;
+  const reviewScope = waitingForSource ? 'pending' : isDemo ? 'demo' : id;
+  const result = useScopedData(reviewScope, signal =>
+    waitingForSource || isDemo ? Promise.resolve({ data: null }) : api.getReview(id, signal));
+  if (waitingForSource || (!isDemo && result.loading)) return <p role="status">Loading saved review…</p>;
+  if (isDemo) {
+    return <p role="status" className="border-t border-ink/15 pt-3 text-xs text-ink-60">Review status saving is not available in demo mode.</p>;
+  }
   if (result.error) return <p role="alert" className="text-vermillion">{result.error}</p>;
   return <ReviewForm id={id} initial={result.data} />;
 }
