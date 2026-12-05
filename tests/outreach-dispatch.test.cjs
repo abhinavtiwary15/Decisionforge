@@ -152,3 +152,118 @@ test('F-037 reply poller skips withdrawn, escalated, closed, and replied cases a
     assert.equal(pollCalls, 0, 'closed case must not be polled');
   }
 });
+
+test('F-038 Gmail ignores out-of-office auto-replies and routes DSN bounces to needs_review', async t => {
+  const start = Date.parse('2026-04-12T09:00:00.000Z');
+  const gmailConfig = {
+    CASE_GMAIL_ACCESS_TOKEN: 'fixture-token', CASE_GMAIL_SENDER: 'firm@example.test',
+    CASE_GMAIL_TENANT: 'firm', CASE_GMAIL_RECIPIENTS: 'supplier@example.test',
+  };
+
+  // 1. Auto-replies must not count as supplier replies; real replies must
+  {
+    const db = queuedCase(t, start);
+    let clock = start;
+    let threadMessages = [
+      {
+        id: 'ooo-1',
+        payload: {
+          headers: [
+            { name: 'From', value: 'supplier@example.test' },
+            { name: 'Auto-Submitted', value: 'auto-replied' },
+          ],
+        },
+      },
+      {
+        id: 'ooo-2',
+        payload: {
+          headers: [
+            { name: 'From', value: 'supplier@example.test' },
+            { name: 'X-Autoreply', value: 'yes' },
+          ],
+        },
+      },
+      {
+        id: 'bulk-3',
+        payload: {
+          headers: [
+            { name: 'From', value: 'supplier@example.test' },
+            { name: 'Precedence', value: 'bulk' },
+          ],
+        },
+      },
+    ];
+    const seenUrls = [];
+    const mailbox = createCaseMailbox(gmailConfig, async url => {
+      seenUrls.push(url);
+      if (url.endsWith('/profile')) return Response.json({ emailAddress: 'firm@example.test' });
+      if (url.endsWith('/messages/send')) return Response.json({ id: 'm1', threadId: 'th-ooo' });
+      if (url.includes('/threads/')) return Response.json({ messages: threadMessages });
+      return Response.json({});
+    }, () => clock);
+
+    const worker = createOutreachWorker({
+      store: () => db, transaction: fn => fn(db), mailbox, now: () => clock, checkEvidence: async () => true,
+    });
+    await worker.tick(); // sends first + initial check sees only auto-replies
+    let status = readOutreach(db, 'case-a');
+    assert.equal(status.reply_id, null);
+    assert.equal(status.messages[1].state, 'queued');
+    const threadUrl = seenUrls.find(u => u.includes('/threads/'));
+    assert.match(threadUrl, /metadataHeaders=Auto-Submitted/);
+    assert.match(threadUrl, /metadataHeaders=X-Autoreply/);
+    assert.match(threadUrl, /metadataHeaders=Precedence/);
+
+    // Human reply arrives later -> accepted
+    threadMessages.push({
+      id: 'human-reply',
+      payload: {
+        headers: [
+          { name: 'From', value: 'Vendor <supplier@example.test>' },
+          { name: 'Auto-Submitted', value: 'no' },
+        ],
+      },
+    });
+    clock += 30_000;
+    await worker.tick();
+    status = readOutreach(db, 'case-a');
+    assert.equal(status.reply_id, 'human-reply');
+    assert.equal(status.messages[1].state, 'canceled');
+  }
+
+  // 2. DSN bounce transitions delivery to needs_review and stops polling / cancels reminder
+  {
+    const db = queuedCase(t, start);
+    let clock = start;
+    const mailbox = createCaseMailbox(gmailConfig, async url => {
+      if (url.endsWith('/profile')) return Response.json({ emailAddress: 'firm@example.test' });
+      if (url.endsWith('/messages/send')) return Response.json({ id: 'm1', threadId: 'th-bounce' });
+      if (url.includes('/threads/')) {
+        return Response.json({
+          messages: [{
+            id: 'dsn-1',
+            payload: {
+              headers: [
+                { name: 'From', value: 'Mail Delivery Subsystem <mailer-daemon@googlemail.com>' },
+                { name: 'Content-Type', value: 'multipart/report; report-type=delivery-status; boundary="x"' },
+              ],
+            },
+          }],
+        });
+      }
+      return Response.json({});
+    }, () => clock);
+
+    const worker = createOutreachWorker({
+      store: () => db, transaction: fn => fn(db), mailbox, now: () => clock, checkEvidence: async () => true,
+    });
+    await worker.tick(); // sends first + immediate thread poll detects bounce
+    const status = readOutreach(db, 'case-a');
+    assert.equal(status.reply_id, null);
+    assert.equal(status.next_poll_at, null);
+    assert.equal(status.messages[0].state, 'needs_review');
+    assert.equal(status.messages[0].reason, 'delivery_bounced');
+    assert.equal(status.messages[1].state, 'canceled');
+    assert.equal(status.messages[1].reason, 'delivery_bounced');
+  }
+});

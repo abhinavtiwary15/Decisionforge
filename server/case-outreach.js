@@ -61,12 +61,21 @@ function createOutreachWorker({ store, transaction, mailbox, now, checkEvidence,
   let active = false;
 
   async function checkReplies(row) {
-    const reply = await mailbox.findReply(row);
+    const outcome = mailbox.checkThread
+      ? await mailbox.checkThread(row)
+      : { reply: await mailbox.findReply(row), bounce: false };
+    const { reply, bounce } = outcome || {};
     transaction(db => {
       if (reply) {
         db.prepare(`UPDATE case_outreach SET reply_id = ?, replied_at = ?, next_poll_at = NULL
           WHERE case_id = ? AND reply_id IS NULL`).run(reply, now(), row.case_id);
         cancelPending(db, row.case_id, now(), 'reply_received');
+      } else if (bounce) {
+        const at = now();
+        db.prepare(`UPDATE case_outbox SET state = 'needs_review', reason = 'delivery_bounced'
+          WHERE case_id = ? AND state = 'sent'`).run(row.case_id);
+        db.prepare('UPDATE case_outreach SET next_poll_at = NULL WHERE case_id = ? AND reply_id IS NULL').run(row.case_id);
+        cancelPending(db, row.case_id, at, 'delivery_bounced');
       } else {
         const at = now();
         db.prepare(`UPDATE case_outreach SET
@@ -89,7 +98,8 @@ function createOutreachWorker({ store, transaction, mailbox, now, checkEvidence,
     // Provider authentication and thread metadata must finish while dispatch can still be canceled.
     const deliver = mailbox.prepare ? await mailbox.prepare(job) : () => mailbox.send(job);
     if (store().prepare('SELECT state FROM case_outbox WHERE id = ?').get(job.id)?.state !== 'queued') return;
-    if (job.kind === 'reminder' && await checkReplies(job)) return;
+    if (job.kind === 'reminder' && (await checkReplies(job) ||
+        store().prepare('SELECT state FROM case_outbox WHERE id = ?').get(job.id)?.state !== 'queued')) return;
     if (!await checkEvidence(job)) {
       cancelPending(store(), job.case_id, now(), 'evidence_changed');
       return;

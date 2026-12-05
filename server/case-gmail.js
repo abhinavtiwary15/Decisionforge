@@ -28,6 +28,7 @@ function createCaseMailbox(env = process.env, request = fetch, now = Date.now) {
         !Number.isFinite(result.expires_in) || result.expires_in < 1 || result.expires_in > 86400) {
       throw new Error('Gmail OAuth returned an invalid token.');
     }
+    verified = null;
     cached = { token: result.access_token, renewAt: now() + result.expires_in * 1000 - Math.min(60000, result.expires_in * 500) };
     return cached.token;
   }
@@ -57,17 +58,52 @@ function createCaseMailbox(env = process.env, request = fetch, now = Date.now) {
 
   async function verifySender() {
     const token = await accessToken();
-    if (verified === token) return token;
+    if (verified && verified.token === token && verified.expiresAt > now()) return token;
     const profile = await gmail('profile', undefined, token);
     if (profile.emailAddress?.toLowerCase() !== sender.toLowerCase()) {
       throw new Error('Gmail credentials do not belong to the configured sender.');
     }
-    verified = token;
+    verified = { token, expiresAt: now() + 300_000 };
     return token;
   }
 
   const header = (message, name) => message.payload?.headers?.find(item => item.name?.toLowerCase() === name)?.value;
+  const senderAddress = message => {
+    const raw = header(message, 'from')?.trim().toLowerCase() || '';
+    return raw.match(/<([^<>]+)>$/)?.[1] || raw;
+  };
+  const isAutoResponder = message => {
+    const autoSubmitted = header(message, 'auto-submitted')?.trim().toLowerCase();
+    if (autoSubmitted && autoSubmitted !== 'no') return true;
+    const xAutoreply = header(message, 'x-autoreply')?.trim().toLowerCase();
+    if (xAutoreply && ['yes', 'true', '1'].includes(xAutoreply)) return true;
+    const precedence = header(message, 'precedence')?.trim().toLowerCase();
+    return ['bulk', 'auto_reply', 'junk', 'list'].includes(precedence);
+  };
+  const isBounce = message => {
+    const from = senderAddress(message);
+    if (/^(?:mailer-daemon|postmaster)@/.test(from)) return true;
+    const contentType = header(message, 'content-type')?.toLowerCase() || '';
+    if (contentType.includes('multipart/report') && contentType.includes('delivery-status')) return true;
+    const subject = header(message, 'subject')?.trim().toLowerCase() || '';
+    return subject.startsWith('delivery status notification (failure)') ||
+      subject.startsWith('undelivered mail returned to sender');
+  };
   const allows = (firm, recipient) => firm === tenant && recipients.has(recipient);
+
+  async function checkThread(job) {
+    if (!allows(job.tenant, job.recipient)) throw new Error('Mailbox scope changed.');
+    const token = await verifySender();
+    const query = [
+      'From', 'Auto-Submitted', 'X-Autoreply', 'Precedence', 'Content-Type', 'Subject',
+    ].map(h => 'metadataHeaders=' + encodeURIComponent(h)).join('&');
+    const thread = await gmail('threads/' + encodeURIComponent(job.first_thread) + '?format=metadata&' + query, undefined, token);
+    if (!Array.isArray(thread.messages)) throw new Error('Gmail did not return thread metadata.');
+    const inbound = thread.messages.filter(m => !m.labelIds?.includes('SENT') && !m.labelIds?.includes('DRAFT'));
+    const reply = inbound.find(m => senderAddress(m) === job.recipient && !isBounce(m) && !isAutoResponder(m));
+    const bounce = inbound.find(isBounce);
+    return { reply: reply?.id || null, bounce: Boolean(!reply && bounce) };
+  }
 
   return {
     allows,
@@ -103,17 +139,10 @@ function createCaseMailbox(env = process.env, request = fetch, now = Date.now) {
       const deliver = await this.prepare(job);
       return deliver();
     },
+    checkThread,
     async findReply(job) {
-      if (!allows(job.tenant, job.recipient)) throw new Error('Mailbox scope changed.');
-      const token = await verifySender();
-      const thread = await gmail('threads/' + encodeURIComponent(job.first_thread) + '?format=metadata&metadataHeaders=From', undefined, token);
-      if (!Array.isArray(thread.messages)) throw new Error('Gmail did not return thread metadata.');
-      const reply = thread.messages.find(message => {
-        if (message.labelIds?.includes('SENT') || message.labelIds?.includes('DRAFT')) return false;
-        const from = header(message, 'from')?.trim().toLowerCase();
-        return from === job.recipient || from?.match(/<([^<>]+)>$/)?.[1] === job.recipient;
-      });
-      return reply?.id || null;
+      const { reply } = await checkThread(job);
+      return reply;
     },
   };
 }
