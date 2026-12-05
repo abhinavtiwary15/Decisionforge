@@ -46,7 +46,7 @@ export default function VendorManagement() {
         </div>
         <SkeletonStatStrip cards={3} />
         <div className="mt-6">
-          <SkeletonTable rows={10} cols={9} />
+          <SkeletonTable rows={10} cols={8} />
         </div>
       </div>
     );
@@ -109,10 +109,6 @@ export default function VendorManagement() {
             </select>
           </div>
         </div>
-        <button disabled
-          className="bg-ink/[0.06] text-ink-45 font-sans font-semibold text-xs px-4 py-2 border border-ink border-opacity-20 cursor-not-allowed whitespace-nowrap" title="Batch notice generation is not yet available">
-          BATCH NOTICE SUPPLIERS &mdash; COMING SOON
-        </button>
       </div>
 
       {/* Vendor Registry Table */}
@@ -128,13 +124,12 @@ export default function VendorManagement() {
               <th className="p-3 text-right">ITC At Risk</th>
               <th className="p-3 text-right">Match Rate</th>
               <th className="p-3 text-right">Compliance Rating</th>
-              <th className="p-3 text-right">Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-ink divide-opacity-10 font-mono text-[11px] tabular-nums">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan="9" className="p-8 text-center text-ink-50 font-sans italic">
+                <td colSpan="8" className="p-8 text-center text-ink-50 font-sans italic">
                   No suppliers found matching the criteria.
                 </td>
               </tr>
@@ -160,12 +155,6 @@ export default function VendorManagement() {
                     }`}>
                       {v.tier === 'EXCELLENT' ? 'EXCELLENT' : v.tier === 'ATTENTION' ? 'NEEDS ATTENTION' : 'INTERVENTION REQUIRED'}
                     </span>
-                  </td>
-                  <td className="p-3 text-right font-sans">
-                    <button disabled
-                      className="border border-ink border-opacity-20 text-ink-40 px-2 py-0.5 text-[10px] font-semibold cursor-not-allowed" title="Ledger sync is not yet available">
-                      Coming Soon
-                    </button>
                   </td>
                 </tr>
               ))

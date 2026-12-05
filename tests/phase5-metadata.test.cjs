@@ -16,3 +16,15 @@ test('G06 metadata and design tokens match shipped assets', () => {
   for (const [, token] of css.matchAll(/--color-\w+: (#[\dA-F]{6});/g)) assert.ok(design.includes(token));
   console.log('HTML metadata, favicon and social image present. Design tokens match CSS.');
 });
+
+test('F-046 removes Coming Soon buttons and non-functional Thresholds/Integrations preview tabs', () => {
+  const vendor = fs.readFileSync('src/pages/VendorManagement.jsx', 'utf8');
+  assert.doesNotMatch(vendor, /coming soon/i);
+  assert.doesNotMatch(vendor, /BATCH NOTICE SUPPLIERS/i);
+  assert.doesNotMatch(vendor, /Ledger sync is not yet available/i);
+
+  const settings = fs.readFileSync('src/components/SettingsPanel.jsx', 'utf8');
+  assert.doesNotMatch(settings, /thresholds/i);
+  assert.doesNotMatch(settings, /integrations/i);
+  assert.doesNotMatch(settings, /preview[- ]only/i);
+});

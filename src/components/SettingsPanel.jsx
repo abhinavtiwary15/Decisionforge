@@ -43,7 +43,7 @@ function validateGstin(raw) {
 export default function SettingsPanel({ onClose }) {
   const { profile: contextProfile, updateProfile, clients, setClients } = useAppData() || {};
 
-  const [tab, setTab] = useState('profile'); // 'profile' | 'thresholds' | 'integrations' | 'clients'
+  const [tab, setTab] = useState('profile'); // 'profile' | 'clients'
 
   const [newGstin, setNewGstin] = useState('');
   const [newName, setNewName] = useState('');
@@ -52,19 +52,6 @@ export default function SettingsPanel({ onClose }) {
   const [submittingClient, setSubmittingClient] = useState(false);
 
   const [profile, setProfile] = useState({ name: '', role: '', firm: '', license: '', email: '' });
-
-  const [thresholds, setThresholds] = useState({
-    criticalRisk:     '50000',
-    highRisk:         '25000',
-    toleranceAmt:     '100',
-    timingDiffMonth:  '1',
-  });
-
-  const [integrations, setIntegrations] = useState({
-    projectId:     'decisionforge-501312',
-    datasetId:     'gst_notices',
-    localFallback: 'Demo fixtures require DEMO_MODE=true',
-  });
 
   const [saveStatus, setSaveStatus] = useState(null); // null | 'success' | 'error'
   const saveTimer = useRef(null);
@@ -92,8 +79,6 @@ export default function SettingsPanel({ onClose }) {
   }, []);
 
   const handleSave = (section) => {
-    // Only 'profile' is a real persisted save (calls updateProfile in AppDataContext).
-    // Thresholds and Integrations are preview-only and have no Save button.
     if (section !== 'profile') return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     const name = profile.name.trim();
@@ -109,10 +94,8 @@ export default function SettingsPanel({ onClose }) {
   const clientList = Array.isArray(clients) ? clients : [];
 
   const TABS = [
-    { id: 'profile',      label: 'Profile',      icon: 'person' },
-    { id: 'thresholds',   label: 'Thresholds',   icon: 'tune' },
-    { id: 'integrations', label: 'Integrations', icon: 'cloud' },
-    { id: 'clients',      label: 'Clients',       icon: 'business' },
+    { id: 'profile', label: 'Profile', icon: 'person' },
+    { id: 'clients', label: 'Clients', icon: 'business' },
   ];
 
   return (
@@ -194,73 +177,6 @@ export default function SettingsPanel({ onClose }) {
               </div>
               {saveStatus === 'error' && <p role="alert" className="text-vermillion text-xs">Enter a preparer name before saving.</p>}
               <SaveRow status={saveStatus} onSave={() => handleSave('profile')} />
-            </div>
-          )}
-
-          {/* ─── THRESHOLDS TAB ─── */}
-          {tab === 'thresholds' && (
-            <div className="space-y-4">
-              <p className="text-[10px] text-ink-45 font-mono uppercase tracking-wider">Risk scoring classification boundaries</p>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Critical Risk Threshold (ITC ≥)">
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1.5 font-mono text-ink-45 text-xs">₹</span>
-                    <input type="number" value={thresholds.criticalRisk}
-                      onChange={e => setThresholds({ ...thresholds, criticalRisk: e.target.value })}
-                      className="input-field pl-6 font-mono" />
-                  </div>
-                </Field>
-                <Field label="High Risk Threshold (ITC ≥)">
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1.5 font-mono text-ink-45 text-xs">₹</span>
-                    <input type="number" value={thresholds.highRisk}
-                      onChange={e => setThresholds({ ...thresholds, highRisk: e.target.value })}
-                      className="input-field pl-6 font-mono" />
-                  </div>
-                </Field>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Field label="Rounding Tolerance">
-                  <div className="relative">
-                    <span className="absolute left-2.5 top-1.5 font-mono text-ink-45 text-xs">₹</span>
-                    <input type="number" value={thresholds.toleranceAmt}
-                      onChange={e => setThresholds({ ...thresholds, toleranceAmt: e.target.value })}
-                      className="input-field pl-6 font-mono" />
-                  </div>
-                </Field>
-                <Field label="Timing Diff Period">
-                  <input type="text" value={`${thresholds.timingDiffMonth} Calendar Month`}
-                    onChange={e => setThresholds({ ...thresholds, timingDiffMonth: e.target.value.replace(/[^0-9]/g, '') })}
-                    className="input-field font-mono" />
-                </Field>
-              </div>
-              <PreviewOnlyNotice label="Risk thresholds" />
-            </div>
-          )}
-
-          {/* ─── INTEGRATIONS TAB ─── */}
-          {tab === 'integrations' && (
-            <div className="space-y-4">
-              <p className="text-[10px] text-ink-45 font-mono uppercase tracking-wider">BigQuery connection — read from server.js / service account ADC</p>
-              <Field label="GCP Project ID">
-                <input type="text" value={integrations.projectId}
-                  onChange={e => setIntegrations({ ...integrations, projectId: e.target.value })}
-                  className="input-field font-mono" />
-              </Field>
-              <Field label="BigQuery Dataset ID">
-                <input type="text" value={integrations.datasetId}
-                  onChange={e => setIntegrations({ ...integrations, datasetId: e.target.value })}
-                  className="input-field font-mono" />
-              </Field>
-              <Field label="Local Fallback Strategy">
-                <input type="text" value={integrations.localFallback}
-                  disabled className="input-field font-mono text-ink-45 cursor-not-allowed" />
-              </Field>
-              <p className="text-[10px] text-ink-45 italic">
-                Credentials via Google Application Default Credentials (ADC). Service account key path
-                must be set via <code className="font-mono bg-ink/5 px-1">GOOGLE_APPLICATION_CREDENTIALS</code> env var.
-              </p>
-              <PreviewOnlyNotice label="BigQuery connection config" />
             </div>
           )}
 
@@ -437,25 +353,6 @@ function SaveRow({ status, onSave }) {
       >
         SAVE
       </button>
-    </div>
-  );
-}
-
-/**
- * PreviewOnlyNotice
- * Replaces the Save button for tabs whose settings are not yet wired to live
- * backend logic (Thresholds, Integrations). Avoids the false "Saved successfully"
- * confirmation that previously fired without persisting anything.
- */
-function PreviewOnlyNotice({ label }) {
-  return (
-    <div className="flex items-start gap-2 border border-ink border-opacity-15 bg-ink/[0.03] p-2.5 mt-2">
-      <span className="material-symbols-outlined text-sm text-ink-45 shrink-0 mt-[1px]">info</span>
-      <p className="text-[10px] text-ink-45 font-sans leading-relaxed">
-        <span className="font-semibold text-ink-60">{label}:</span> Preview only — not yet connected
-        to live scoring. Changes made here are not persisted and will not affect risk
-        classification or BigQuery queries.
-      </p>
     </div>
   );
 }
