@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api, safeStr, safeFloat } from '../api';
 import { useAppData } from '../AppDataContext';
+import InvoiceCase from './InvoiceCase';
 
-export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaultDraftType, onDraftTypeConsumed }) {
+export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaultDraftType, onDraftTypeConsumed, sandbox }) {
   const { source } = useAppData();
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -161,6 +162,25 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
   }
 
   // Safely coerce all values before any arithmetic
+  if (detail.flag_type === 'UNKNOWN_AMOUNT') return (
+    <div className="space-y-4">
+      <h1 className="page-title">Missing invoice amounts</h1>
+      <p>{detail.invoice_number} · {detail.client_gstin}</p>
+      {detail.case_evidence_archived && <p>This is the original case evidence. Review the latest evidence below.</p>}
+      <p>A taxable value or ITC amount is missing or invalid. This record is excluded from ITC exposure.</p>
+      <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId} />
+    </div>
+  );
+
+  if (detail.case_evidence_archived && detail.mismatch_type === 'DUPLICATE_CLAIM') return (
+    <div className="space-y-4">
+      <h1 className="page-title">Internal duplicate review</h1>
+      <p>{detail.invoice_number} · {detail.client_gstin}</p>
+      <p>The original duplicate claim is kept in the case evidence. Review the latest source check below.</p>
+      <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId} />
+    </div>
+  );
+
   const prTaxableValue   = safeFloat(detail.pr_taxable_value);
   const bTaxableValue    = safeFloat(detail.b_taxable_value);
   const prCgst           = safeFloat(detail.pr_cgst);
@@ -338,7 +358,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
             ) : (
               <div className="flex items-center justify-center h-48 border border-dashed border-vermillion border-opacity-25 bg-vermillion-5">
                 <p className="text-xs text-vermillion italic font-sans font-medium text-center px-4">
-                  No corresponding entry filed by vendor on the GST portal
+                  No matching entry in the GSTR-2B records used for reconciliation
                 </p>
               </div>
             )}
@@ -386,6 +406,9 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
           </button>
         </div>
       </div>
+
+      {source !== 'demo' && <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId}
+        vendorDraft={draftType === 'vendor' && followUp ? draftText : ''} sandbox={sandbox} />}
 
       {/* Communication Drafting Center — ref'd so action buttons above can scroll here */}
       <div ref={cdcRef} className="bg-paper p-6 border border-ink border-opacity-15 mt-6">
