@@ -16,13 +16,27 @@ b_source AS (
 ),
 pr_ranked AS (
   SELECT *,
-    ROW_NUMBER() OVER (PARTITION BY recipient_key, vendor_key, invoice_key ORDER BY CASE WHEN source_row_number IS NULL THEN 1 ELSE 0 END, source_row_number, invoice_date, invoice_id) AS pr_index,
+    ROW_NUMBER() OVER (
+      PARTITION BY recipient_key, vendor_key, invoice_key
+      ORDER BY CASE WHEN taxable_value IS NULL OR total_itc_claimed IS NULL OR (
+        (COALESCE(taxable_value > 0, FALSE) OR COALESCE(total_itc_claimed > 0, FALSE) OR COALESCE(cgst > 0, FALSE) OR COALESCE(sgst > 0, FALSE) OR COALESCE(igst > 0, FALSE))
+        AND (COALESCE(taxable_value < 0, FALSE) OR COALESCE(total_itc_claimed < 0, FALSE) OR COALESCE(cgst < 0, FALSE) OR COALESCE(sgst < 0, FALSE) OR COALESCE(igst < 0, FALSE))
+      ) THEN 1 ELSE 0 END,
+      CASE WHEN source_row_number IS NULL THEN 1 ELSE 0 END, source_row_number, invoice_date, invoice_id
+    ) AS pr_index,
     COUNT(*) OVER (PARTITION BY recipient_key, vendor_key, invoice_key) AS dup_count
   FROM pr_source
 ),
 b_ranked AS (
   SELECT *,
-    ROW_NUMBER() OVER (PARTITION BY recipient_key, vendor_key, invoice_key ORDER BY CASE WHEN source_row_number IS NULL THEN 1 ELSE 0 END, source_row_number, invoice_date, gstr2b_id) AS b_index
+    ROW_NUMBER() OVER (
+      PARTITION BY recipient_key, vendor_key, invoice_key
+      ORDER BY CASE WHEN taxable_value IS NULL OR itc_available IS NULL OR (
+        (COALESCE(taxable_value > 0, FALSE) OR COALESCE(itc_available > 0, FALSE) OR COALESCE(cgst > 0, FALSE) OR COALESCE(sgst > 0, FALSE) OR COALESCE(igst > 0, FALSE))
+        AND (COALESCE(taxable_value < 0, FALSE) OR COALESCE(itc_available < 0, FALSE) OR COALESCE(cgst < 0, FALSE) OR COALESCE(sgst < 0, FALSE) OR COALESCE(igst < 0, FALSE))
+      ) THEN 1 ELSE 0 END,
+      CASE WHEN source_row_number IS NULL THEN 1 ELSE 0 END, source_row_number, invoice_date, gstr2b_id
+    ) AS b_index
   FROM b_source
 ),
 paired AS (
@@ -35,11 +49,19 @@ paired AS (
     CASE WHEN p.pr_index IS NOT NULL THEN p.scored_at ELSE b.scored_at END AS scored_at,
     COALESCE(p.dup_count, 0) AS dup_count,
     p.invoice_date AS pr_invoice_date, b.invoice_date AS b_invoice_date,
+    CASE
+      WHEN COALESCE(REGEXP_CONTAINS(CAST(p.invoice_date AS STRING), r'^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'), FALSE)
+      THEN FORMAT_DATE('%Y-%m', p.invoice_date)
+    END AS pr_month,
     p.taxable_value AS pr_taxable_value, b.taxable_value AS b_taxable_value,
     p.cgst AS pr_cgst, b.cgst AS b_cgst, p.sgst AS pr_sgst, b.sgst AS b_sgst,
     p.igst AS pr_igst, b.igst AS b_igst,
     p.total_itc_claimed AS pr_total_itc_claimed, b.itc_available AS b_itc_available,
-    TRIM(b.filing_period) AS filing_period
+    TRIM(b.filing_period) AS filing_period,
+    (COALESCE(p.taxable_value > 0, FALSE) OR COALESCE(p.total_itc_claimed > 0, FALSE) OR COALESCE(p.cgst > 0, FALSE) OR COALESCE(p.sgst > 0, FALSE) OR COALESCE(p.igst > 0, FALSE)) AS pr_has_pos,
+    (COALESCE(p.taxable_value < 0, FALSE) OR COALESCE(p.total_itc_claimed < 0, FALSE) OR COALESCE(p.cgst < 0, FALSE) OR COALESCE(p.sgst < 0, FALSE) OR COALESCE(p.igst < 0, FALSE)) AS pr_has_neg,
+    (COALESCE(b.taxable_value > 0, FALSE) OR COALESCE(b.itc_available > 0, FALSE) OR COALESCE(b.cgst > 0, FALSE) OR COALESCE(b.sgst > 0, FALSE) OR COALESCE(b.igst > 0, FALSE)) AS b_has_pos,
+    (COALESCE(b.taxable_value < 0, FALSE) OR COALESCE(b.itc_available < 0, FALSE) OR COALESCE(b.cgst < 0, FALSE) OR COALESCE(b.sgst < 0, FALSE) OR COALESCE(b.igst < 0, FALSE)) AS b_has_neg
   FROM pr_ranked AS p
   FULL OUTER JOIN b_ranked AS b
     ON p.recipient_key = b.recipient_key
@@ -58,18 +80,20 @@ facts AS (
     ) AS occurrence_index,
     ABS(pr_taxable_value - b_taxable_value) AS taxable_diff,
     pr_total_itc_claimed - b_itc_available AS itc_variance,
-    COALESCE(pr_taxable_value < 0 OR pr_total_itc_claimed < 0 OR pr_cgst < 0 OR pr_sgst < 0 OR pr_igst < 0, FALSE) AS pr_credit,
-    COALESCE(b_taxable_value < 0 OR b_itc_available < 0 OR b_cgst < 0 OR b_sgst < 0 OR b_igst < 0, FALSE) AS b_credit,
+    (pr_has_neg AND NOT pr_has_pos) AS pr_credit,
+    (b_has_neg AND NOT b_has_pos) AS b_credit,
+    ((pr_has_neg AND NOT pr_has_pos) OR (b_has_neg AND NOT b_has_pos))
+      AND (pr_index IS NULL OR b_index IS NULL OR ((pr_has_neg AND NOT pr_has_pos) AND (b_has_neg AND NOT b_has_pos))) AS is_credit_adjustment,
     CASE
       WHEN NOT COALESCE(REGEXP_CONTAINS(vendor_gstin, r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'), FALSE) THEN 'INVALID_GSTIN'
       WHEN NOT COALESCE(REGEXP_CONTAINS(client_gstin, r'^(0[1-9]|[12][0-9]|3[0-7])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'), FALSE) THEN 'UNKNOWN_RECIPIENT'
       WHEN invoice_number IS NULL THEN 'UNKNOWN_INVOICE'
-      WHEN (pr_index IS NOT NULL AND (pr_taxable_value IS NULL OR pr_total_itc_claimed IS NULL))
-        OR (b_index IS NOT NULL AND (b_taxable_value IS NULL OR b_itc_available IS NULL)) THEN 'UNKNOWN_AMOUNT'
+      WHEN (pr_index IS NOT NULL AND (pr_taxable_value IS NULL OR pr_total_itc_claimed IS NULL OR (pr_has_pos AND pr_has_neg)))
+        OR (b_index IS NOT NULL AND (b_taxable_value IS NULL OR b_itc_available IS NULL OR (b_has_pos AND b_has_neg))) THEN 'UNKNOWN_AMOUNT'
       WHEN b_index IS NOT NULL AND (
         NOT COALESCE(REGEXP_CONTAINS(filing_period, r'^[0-9]{4}-(0[1-9]|1[0-2])$'), FALSE)
         OR SUBSTR(filing_period, 1, 4) = '0000'
-        OR (pr_index IS NOT NULL AND pr_invoice_date IS NULL)
+        OR (pr_index IS NOT NULL AND pr_month IS NULL)
       ) THEN 'UNKNOWN_PERIOD'
     END AS flag_type
   FROM paired
@@ -77,12 +101,12 @@ facts AS (
 classified AS (
   SELECT *,
     CASE
-      WHEN flag_type IS NOT NULL OR pr_credit OR b_credit THEN NULL
+      WHEN flag_type IS NOT NULL OR is_credit_adjustment THEN NULL
       WHEN pr_index > 1 THEN 'DUPLICATE_CLAIM'
       WHEN b_index IS NULL THEN 'MISSING_IN_2B'
       WHEN pr_index IS NULL THEN 'MISSING_IN_REGISTER'
-      WHEN taxable_diff > 100 OR ABS(itc_variance) > 100 THEN 'AMOUNT_MISMATCH'
-      WHEN filing_period = FORMAT_DATE('%Y-%m', pr_invoice_date) THEN 'CLEAN_MATCH'
+      WHEN taxable_diff > 100 OR ABS(itc_variance) > 100 OR (pr_credit != b_credit) THEN 'AMOUNT_MISMATCH'
+      WHEN filing_period = pr_month THEN 'CLEAN_MATCH'
       ELSE 'TIMING_DIFFERENCE'
     END AS mismatch_type
   FROM facts
@@ -96,17 +120,17 @@ SELECT
       WHEN pr_index IS NULL AND NULLIF(TRIM(gstr2b_id), '') IS NOT NULL THEN 'id:' || TRIM(gstr2b_id)
       ELSE 'row:' || COALESCE(CAST(COALESCE(pr_source_row_number, b_source_row_number) AS STRING), '')
     END,
-    CASE WHEN pr_index IS NOT NULL THEN COALESCE(FORMAT_DATE('%Y-%m', pr_invoice_date), '') ELSE COALESCE(filing_period, '') END
+    CASE WHEN pr_index IS NOT NULL THEN COALESCE(pr_month, '') ELSE COALESCE(filing_period, '') END
   ])))) AS reconciliation_id,
   occurrence_index, client_gstin, vendor_gstin, invoice_number, invoice_id, gstr2b_id, vendor_name,
   pr_invoice_date, b_invoice_date, pr_taxable_value, b_taxable_value, scored_at,
   pr_cgst, b_cgst, pr_sgst, b_sgst, pr_igst, b_igst, pr_total_itc_claimed, b_itc_available, filing_period,
   dup_count, taxable_diff, ABS(itc_variance) AS tax_diff, itc_variance, mismatch_type,
   flag_type, flag_type IS NOT NULL AS is_data_quality_flag,
-  pr_credit OR b_credit AS is_credit_adjustment,
-  CASE WHEN pr_credit THEN pr_total_itc_claimed END AS pr_adjustment_itc,
-  CASE WHEN b_credit THEN b_itc_available END AS b_adjustment_itc,
-  CASE WHEN mismatch_type IN ('MISSING_IN_2B', 'AMOUNT_MISMATCH', 'DUPLICATE_CLAIM')
+  is_credit_adjustment,
+  CASE WHEN is_credit_adjustment AND pr_credit THEN pr_total_itc_claimed END AS pr_adjustment_itc,
+  CASE WHEN is_credit_adjustment AND b_credit THEN b_itc_available END AS b_adjustment_itc,
+  CASE WHEN mismatch_type IN ('MISSING_IN_2B', 'AMOUNT_MISMATCH', 'DUPLICATE_CLAIM') AND pr_total_itc_claimed > 0
        THEN pr_total_itc_claimed ELSE 0 END AS itc_at_risk,
   CASE
     WHEN mismatch_type = 'MISSING_IN_2B' AND pr_total_itc_claimed > 50000 THEN 'CRITICAL'

@@ -1,3 +1,4 @@
+from datetime import datetime
 import hashlib
 import re
 import sqlite3
@@ -28,7 +29,18 @@ def open_views(purchase, statement):
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.create_function("REGEXP_CONTAINS", 2, lambda value, pattern: bool(re.search(pattern, value)) if value else None)
-    db.create_function("FORMAT_DATE", 2, lambda pattern, value: value[:7] if value else None)
+    def format_date(_pattern, value):
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            return None
+        try:
+            parsed = datetime.strptime(text, "%Y-%m-%d")
+            return f"{parsed.year:04d}-{parsed.month:02d}"
+        except (ValueError, TypeError):
+            return None
+    db.create_function("FORMAT_DATE", 2, format_date)
     db.create_function("SHA256", 1, lambda value: hashlib.sha256(value.encode("utf-8")).digest())
     db.create_function("TO_HEX", 1, lambda value: value.hex())
     db.create_aggregate("COUNTIF", 1, CountIf)

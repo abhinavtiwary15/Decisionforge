@@ -78,3 +78,68 @@ def test_canonical_views_provide_api_columns():
             actual = {row["name"] for row in db.execute("SELECT * FROM pragma_table_info(?)", (view,))}
             assert set(required) <= actual, (view, sorted(set(required) - actual))
             print(f"{view}: {len(required)} API columns present")
+
+
+def test_f027_malformed_pr_date_unknown_period_sql_parity():
+    from pipeline.test_phase2_cases import b2b, pr
+    purchase = [pr(invoice_date="31-03-2026")]
+    statement = [b2b(filing_period="2026-03")]
+    results = score_dataset(purchase, statement)
+    assert len(results) == 1
+    assert (results[0].mismatch_type, results[0].flag_type, results[0].risk_label, results[0].itc_at_risk) == (
+        None, "UNKNOWN_PERIOD", None, 0.0
+    )
+    assert_sql_parity(purchase, statement)
+
+
+def test_f028_credit_sign_contradictions_and_mismatch_sql_parity():
+    from pipeline.test_phase2_cases import b2b, pr
+    # E10: negative taxable + positive ITC on same row -> UNKNOWN_AMOUNT
+    mixed_pr_1 = score_dataset([pr(taxable_value=-1000, total_itc_claimed=180)], [])
+    assert (mixed_pr_1[0].mismatch_type, mixed_pr_1[0].flag_type, mixed_pr_1[0].is_credit_adjustment) == (
+        None, "UNKNOWN_AMOUNT", False
+    )
+    assert_sql_parity([pr(taxable_value=-1000, total_itc_claimed=180)], [])
+
+    # E27: positive taxable + negative tax/ITC on same row -> UNKNOWN_AMOUNT
+    mixed_pr_2 = score_dataset([pr(taxable_value=1000, total_itc_claimed=-10)], [])
+    assert (mixed_pr_2[0].mismatch_type, mixed_pr_2[0].flag_type, mixed_pr_2[0].is_credit_adjustment) == (
+        None, "UNKNOWN_AMOUNT", False
+    )
+    assert_sql_parity([pr(taxable_value=1000, total_itc_claimed=-10)], [])
+
+    # E11: negative PR credit note paired with positive GSTR-2B invoice -> AMOUNT_MISMATCH (not hidden as credit)
+    opp_pr = [pr(taxable_value=-1000, total_itc_claimed=-180)]
+    opp_b = [b2b(taxable_value=1000, itc_available=180)]
+    opp = score_dataset(opp_pr, opp_b)
+    assert (opp[0].mismatch_type, opp[0].flag_type, opp[0].risk_label, opp[0].is_credit_adjustment, opp[0].itc_at_risk) == (
+        "AMOUNT_MISMATCH", None, "MEDIUM", False, 0.0
+    )
+    assert_sql_parity(opp_pr, opp_b)
+
+    # Small opposite-sign pair inside tolerance (e.g. -40 vs +40) must still raise AMOUNT_MISMATCH
+    small_opp = score_dataset([pr(taxable_value=-40, total_itc_claimed=-10)], [b2b(taxable_value=40, itc_available=10)])
+    assert small_opp[0].mismatch_type == "AMOUNT_MISMATCH"
+    assert_sql_parity([pr(taxable_value=-40, total_itc_claimed=-10)], [b2b(taxable_value=40, itc_available=10)])
+
+    # Matched negative credit notes on both sides remain valid credit adjustments
+    matched_credit = score_dataset([pr(taxable_value=-1000, total_itc_claimed=-180)], [b2b(taxable_value=-1000, itc_available=-180)])
+    assert (matched_credit[0].mismatch_type, matched_credit[0].flag_type, matched_credit[0].is_credit_adjustment) == (
+        None, None, True
+    )
+    assert_sql_parity([pr(taxable_value=-1000, total_itc_claimed=-180)], [b2b(taxable_value=-1000, itc_available=-180)])
+
+
+def test_f029_unknown_amount_occurrence_does_not_suppress_valid_clean_match():
+    from pipeline.test_phase2_cases import b2b, pr
+    purchase = [
+        pr(invoice_id="p-unknown", source_row_number=1, taxable_value=None, total_itc_claimed=None),
+        pr(invoice_id="p-valid", source_row_number=2, taxable_value=1000, total_itc_claimed=180),
+    ]
+    statement = [b2b(gstr2b_id="b1", source_row_number=1, taxable_value=1000, itc_available=180)]
+    results = {r.invoice_id: r for r in score_dataset(purchase, statement)}
+    assert (results["p-valid"].mismatch_type, results["p-valid"].risk_label, results["p-valid"].itc_at_risk) == (
+        "CLEAN_MATCH", "NONE", 0.0
+    )
+    assert (results["p-unknown"].flag_type, results["p-unknown"].mismatch_type) == ("UNKNOWN_AMOUNT", None)
+    assert_sql_parity(purchase, statement)

@@ -4,6 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
+import re
 
 try:
     from .validators import validate_gstin
@@ -80,11 +81,32 @@ def _amount(row, key):
 def _month(value, form):
     if form == "%Y-%m-%d" and isinstance(value, date):
         return f"{value.year:04d}-{value.month:02d}"
+    if value is None:
+        return None
+    text = str(value).strip()
+    if form == "%Y-%m-%d" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return None
+    if form == "%Y-%m" and not re.fullmatch(r"\d{4}-\d{2}", text):
+        return None
     try:
-        parsed = datetime.strptime(str(value).strip(), form)
+        parsed = datetime.strptime(text, form)
         return f"{parsed.year:04d}-{parsed.month:02d}"
     except (ValueError, TypeError):
         return None
+
+
+def _sign_state(row, fields):
+    if row is None:
+        return False, False
+    amounts = [amount for amount in (_amount(row, field) for field in fields) if amount is not None]
+    return any(amount > 0 for amount in amounts), any(amount < 0 for amount in amounts)
+
+
+def _valid_amounts(row, itc_field):
+    if _amount(row, "taxable_value") is None or _amount(row, itc_field) is None:
+        return False
+    pos, neg = _sign_state(row, ("taxable_value", itc_field, "cgst", "sgst", "igst"))
+    return not (pos and neg)
 
 
 def _source_order(row, id_field):
@@ -101,25 +123,25 @@ def _eligible_key(key):
     return key[2] is not None and all(validate_gstin(part)[0] for part in key[:2])
 
 
-def _financial_class(pr_row, b_row, extra_claim, taxable_diff, itc_variance, pr_month, b_month):
+def _financial_class(pr_row, b_row, extra_claim, taxable_diff, itc_variance, pr_month, b_month, opposite_sign=False):
     if extra_claim:
         return "DUPLICATE_CLAIM"
     if b_row is None:
         return "MISSING_IN_2B"
     if pr_row is None:
         return "MISSING_IN_REGISTER"
-    if taxable_diff > AMOUNT_TOLERANCE or abs(itc_variance) > AMOUNT_TOLERANCE:
+    if taxable_diff > AMOUNT_TOLERANCE or abs(itc_variance) > AMOUNT_TOLERANCE or opposite_sign:
         return "AMOUNT_MISMATCH"
     return "CLEAN_MATCH" if pr_month == b_month else "TIMING_DIFFERENCE"
 
 
 def _risk(mismatch, pr_itc):
     if mismatch == "MISSING_IN_2B":
-        return ("CRITICAL" if pr_itc > ITC_CRITICAL_THRESHOLD else "HIGH"), pr_itc
+        return ("CRITICAL" if pr_itc > ITC_CRITICAL_THRESHOLD else "HIGH"), max(pr_itc, Decimal("0"))
     if mismatch == "AMOUNT_MISMATCH":
-        return ("HIGH" if pr_itc > ITC_HIGH_AM_THRESHOLD else "MEDIUM"), pr_itc
+        return ("HIGH" if pr_itc > ITC_HIGH_AM_THRESHOLD else "MEDIUM"), max(pr_itc, Decimal("0"))
     if mismatch == "DUPLICATE_CLAIM":
-        return "MEDIUM", pr_itc
+        return "MEDIUM", max(pr_itc, Decimal("0"))
     if mismatch in ("MISSING_IN_REGISTER", "TIMING_DIFFERENCE"):
         return "LOW", 0
     return ("NONE" if mismatch == "CLEAN_MATCH" else None), 0
@@ -144,9 +166,14 @@ def score_invoice(pr_row, gstr2b_row, dup_count=1, *, occurrence_index=1):
     taxable_diff = abs(pt - bt) if pt is not None and bt is not None else None
     itc_variance = pi - bi if pi is not None and bi is not None else None
     taxes = ("cgst", "sgst", "igst")
-    pr_credit = any(amount is not None and amount < 0 for amount in (pt, pi, *(_amount(pr_row, tax) for tax in taxes)))
-    b_credit = any(amount is not None and amount < 0 for amount in (bt, bi, *(_amount(gstr2b_row, tax) for tax in taxes)))
-    credit = pr_credit or b_credit
+    pr_pos, pr_neg = _sign_state(pr_row, ("taxable_value", "total_itc_claimed", *taxes))
+    b_pos, b_neg = _sign_state(gstr2b_row, ("taxable_value", "itc_available", *taxes))
+    pr_mixed = pr_pos and pr_neg
+    b_mixed = b_pos and b_neg
+    pr_credit = pr_neg and not pr_mixed
+    b_credit = b_neg and not b_mixed
+    opposite_sign = pr_row is not None and gstr2b_row is not None and (pr_credit != b_credit)
+    credit = (pr_credit or b_credit) and not opposite_sign
 
     flag = None
     if not validate_gstin(vendor)[0]:
@@ -155,7 +182,7 @@ def score_invoice(pr_row, gstr2b_row, dup_count=1, *, occurrence_index=1):
         flag = "UNKNOWN_RECIPIENT"
     elif invoice is None:
         flag = "UNKNOWN_INVOICE"
-    elif (pr_row is not None and None in (pt, pi)) or (gstr2b_row is not None and None in (bt, bi)):
+    elif (pr_row is not None and (None in (pt, pi) or pr_mixed)) or (gstr2b_row is not None and (None in (bt, bi) or b_mixed)):
         flag = "UNKNOWN_AMOUNT"
     elif gstr2b_row is not None and (b_month is None or (pr_row is not None and pr_month is None)):
         flag = "UNKNOWN_PERIOD"
@@ -163,7 +190,8 @@ def score_invoice(pr_row, gstr2b_row, dup_count=1, *, occurrence_index=1):
     mismatch = None
     if not (flag or credit):
         mismatch = _financial_class(
-            pr_row, gstr2b_row, pr_row is not None and occurrence_index > 1, taxable_diff, itc_variance, pr_month, b_month,
+            pr_row, gstr2b_row, pr_row is not None and occurrence_index > 1, taxable_diff, itc_variance,
+            pr_month, b_month, opposite_sign=opposite_sign,
         )
     risk, exposure = _risk(mismatch, pi)
     explanation = QUALITY_MESSAGES.get(flag)
@@ -189,8 +217,8 @@ def score_invoice(pr_row, gstr2b_row, dup_count=1, *, occurrence_index=1):
         validation_error=QUALITY_MESSAGES.get(flag),
         gstin_source=("purchase_register" if pr_row is not None else "gstr2b") if flag else None,
         is_credit_adjustment=credit,
-        pr_adjustment_itc=float(pi) if pr_credit and pi is not None else None,
-        b_adjustment_itc=float(bi) if b_credit and bi is not None else None,
+        pr_adjustment_itc=float(pi) if credit and pr_credit and pi is not None else None,
+        b_adjustment_itc=float(bi) if credit and b_credit and bi is not None else None,
     )
 
 
@@ -211,8 +239,8 @@ def score_dataset(pr_rows, gstr2b_rows):
     statement = _group(gstr2b_rows, "recipient_gstin")
     results = []
     for key in dict.fromkeys([*purchase, *statement]):
-        pr_group = sorted(purchase[key], key=lambda row: _source_order(row, "invoice_id"))
-        b_group = sorted(statement[key], key=lambda row: _source_order(row, "gstr2b_id"))
+        pr_group = sorted(purchase[key], key=lambda row: (not _valid_amounts(row, "total_itc_claimed"), *_source_order(row, "invoice_id")))
+        b_group = sorted(statement[key], key=lambda row: (not _valid_amounts(row, "itc_available"), *_source_order(row, "gstr2b_id")))
         paired = bool(pr_group and b_group and _eligible_key(key))
         for index, row in enumerate(pr_group, 1):
             counterpart = b_group[0] if index == 1 and paired else None
