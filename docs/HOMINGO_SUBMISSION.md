@@ -1,12 +1,20 @@
 # DecisionForge for Homingo
 
-**Agents track.** DecisionForge helps a CA firm take a missing GST invoice from investigation to signed resolution. The agent checks the statement, prepares supplier outreach for approval, remembers the reply, and verifies the correction against fresh source rows. A CA approves the exact messages and signs the evidence that closes the case.
+**Agents track.** DecisionForge helps a CA firm take a missing GST invoice from investigation to signed resolution. The workflow checks the statement, prepares supplier outreach for approval, remembers the reply, and verifies the correction against fresh source rows. A CA approves the exact messages and signs the evidence that closes the case. When Gemini or Gmail are unavailable or unconfigured (including in the bundled demo), the workflow runs with the rule-based/scripted planner and simulated mailbox over local-only imports.
 
 ## Submission materials
 
 - [DecisionForge for Homingo pitch deck](https://chatgpt.com/space/page_4ea7431465748191adfa4e296ec299be)
 - Screen recording in `artifacts/DecisionForge-Homingo-Walkthrough.mp4` in the local workspace. The captioned recording shows synthetic records, the scripted planner, simulated supplier outreach, a backend process restart, the case history, and the signed close pack.
 - [Reproduction commands and test evidence](AGENT_EVALUATION.md)
+
+## Verification status and limitations
+
+- **Interactive demo (`npm run demo:agent` / `npm run test:demo`):** Uses the real local import, reconciliation, case, and close-pack APIs, while the planner and mailbox are **scripted/simulated** fixtures.
+- **Gemini live status:** Unverified after the `v1beta` endpoint/auth fix (`scripts/check-providers.cjs` returned `{"gemini_tool_call":"failed","gmail_sender_identity":"unconfigured","gemini_detail":{"code":"provider_http","http_status":401,"provider_reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}}` against `.env.local`). A standard AI Studio `AIza...` API key is required for live Gemini tool calls; otherwise investigations use deterministic rule-based fallback.
+- **Gmail live status:** Unverified (`gmail_sender_identity: "unconfigured"`). Email dispatch, threading, and reply polling have been tested only with simulated/fixture transports.
+- **Imports:** Local-only (`imports.sqlite` and local Python workers); disabled on Vercel and demo mode, and separate from BigQuery.
+- **Benchmark numbers:** The pandas vs. cuDF timings in `data/benchmark_results.csv` are static checked-in numbers and are unverified.
 
 ## Disclose the baseline
 

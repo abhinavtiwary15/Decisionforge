@@ -59,7 +59,7 @@ The signed-pack download now renders a PDF from the stored JSON payload after ch
 
 ## Show the workflow
 
-Run `npm run demo:agent` after the build. Open the printed URL and use the temporary token from that terminal. The demo binds to loopback and writes to a new temporary directory. It uses the real import, reconciliation, case, and pack APIs. Both the planner and mailbox are labeled fixtures.
+Run `npm run demo:agent` after the build. Open the printed URL and use the temporary token from that terminal. The demo binds to loopback and writes to a new temporary directory. It uses the real import, reconciliation, case, and pack APIs, while both the case planner and the mailbox in the demo are scripted/simulated fixtures (not live Gemini or live Gmail).
 
 1. Open a filing period with its purchase register present and GSTR-2B missing. Show the blocker on the Firm Close Board.
 2. Select **Open supplier case**. This case already has its initial statement and investigation. Expand the tool results to show the coverage check and invoice verdict.
@@ -76,7 +76,17 @@ The deployment smoke test served the built interface and bundle on one loopback 
 
 A second smoke check ran the same build behind a loopback HTTPS gateway. The client rejected the ephemeral certificate until explicitly trusted. The test confirmed the upload link was scoped to the requested document, the wrong origin was rejected, the same receipt was available after restarting the backend, and a staff import of the matching GSTR-2B reconciled to `CLEAN_MATCH`. Revoking the link produced HTTP 404 on subsequent use. Run `npm run test:pilot` after the build.
 
-The live provider probe returned `{"gemini_tool_call":"failed","gmail_sender_identity":"unconfigured","gemini_detail":{"code":"provider_http","http_status":401}}`. Live Gemini tool selection, delivery to a controlled Gmail inbox, external HTTPS deployment, and a consented CA firm pilot still need direct verification.
+After the Gemini `v1beta` endpoint and readiness fixes, the live provider probe (`node --env-file-if-exists=.env.local scripts/check-providers.cjs`) returned `{"gemini_tool_call":"failed","gmail_sender_identity":"unconfigured","gemini_detail":{"code":"provider_http","http_status":401,"provider_reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}}`. The configured token was rejected by Gemini REST API key auth (`x-goog-api-key`), which requires a Google AI Studio `AIza...` key; without one, investigations use deterministic rule-based fallback.
+
+Unverified areas that remain open:
+
+- **Gemini (unverified live):** Live Gemini tool calling failed with HTTP `401` (`ACCESS_TOKEN_TYPE_UNSUPPORTED`) against the supplied token; real LLM tool selection needs verification with a standard AI Studio `AIza...` key.
+- **Gmail (unverified live):** `gmail_sender_identity` is `unconfigured`; all outreach and reply handling were verified only against in-process or simulated HTTP fixtures, not a live Gmail inbox.
+- **Demo planner and mailbox (scripted/simulated):** `npm run demo:agent` and `npm run test:demo` drive the case workflow with a scripted planner and simulated mailbox.
+- **Imports (local-only):** Purchase Register and GSTR-2B imports are processed locally in SQLite and Python workers and are disabled on Vercel and demo mode; they do not load into BigQuery.
+- **Benchmark numbers (unverified):** The pandas vs. cuDF comparison timings in `data/benchmark_results.csv` (served by `/api/benchmark`) are checked-in static figures that have not been independently reproduced or verified in this audit.
+
+External HTTPS deployment and a consented CA firm pilot also remain open.
 
 ## Run a paired pilot
 
