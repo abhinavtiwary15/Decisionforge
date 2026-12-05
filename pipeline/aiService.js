@@ -53,8 +53,13 @@ function safeProviderReason(raw) {
   }
 }
 
+let verifiedKeyHash = null;
+const digestKey = value => createHash('sha256').update(value).digest('hex');
+
 function getGeminiApiKey() {
-  if (process.env.GEMINI_API_KEY?.trim()) return process.env.GEMINI_API_KEY.trim();
+  if (Object.hasOwn(process.env, 'GEMINI_API_KEY')) {
+    return process.env.GEMINI_API_KEY?.trim() || null;
+  }
   try {
     const envFile = path.join(__dirname, '..', '.env.local');
     const key = /^[ \t]*GEMINI_API_KEY[ \t]*=[ \t]*([^\r\n]*)\r?$/m.exec(fs.readFileSync(envFile, 'utf8'))?.[1].trim();
@@ -63,6 +68,12 @@ function getGeminiApiKey() {
     if (error.code !== 'ENOENT') console.warn('[gemini] key file unavailable');
     return null;
   }
+}
+
+function geminiStatus() {
+  const key = getGeminiApiKey();
+  if (!key) return 'unconfigured';
+  return verifiedKeyHash === digestKey(key) ? 'verified' : 'unchecked';
 }
 
 function literalAllowed(fragment, lang) {
@@ -197,6 +208,7 @@ async function requestGemini(body, { model = process.env.GEMINI_MODEL || DEFAULT
     try {
       const candidate = JSON.parse(raw).candidates?.[0];
       if (candidate?.finishReason !== 'STOP' || !Array.isArray(candidate.content?.parts)) throw new GeminiError('incomplete_output');
+      verifiedKeyHash = digestKey(key);
       return candidate.content;
     } catch (error) {
       if (error instanceof GeminiError) throw error;
@@ -322,4 +334,4 @@ function getTemplate(record, type = 'explanation', lang = 'en') {
   return buildContent(record, type, lang).template;
 }
 
-module.exports = { geminiConfigured: () => Boolean(getGeminiApiKey()), callGeminiApi, requestGemini, listGeminiModels, createAiService, renderStructuredText, getTemplate, buildContent };
+module.exports = { geminiConfigured: () => Boolean(getGeminiApiKey()), geminiStatus, callGeminiApi, requestGemini, listGeminiModels, createAiService, renderStructuredText, getTemplate, buildContent };

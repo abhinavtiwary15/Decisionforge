@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
-const { buildContent, createAiService, geminiConfigured } = require('../pipeline/aiService.js');
+const { buildContent, createAiService, geminiConfigured, geminiStatus } = require('../pipeline/aiService.js');
 
 const { demoMode, tagDemoResponses, rejectDemoWrites, unavailable, benchmark } = require('./data-source.js');
 
@@ -732,7 +732,8 @@ function createApp(options = {}) {
 
 
   routes.get('/ready', async (req, res) => {
-    const gemini = { configured: geminiConfigured() };
+    const configured = geminiConfigured();
+    const gemini = { configured, status: configured ? geminiStatus() : 'unconfigured' };
     let timer;
     try {
       const bq = getBigQueryClient();

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const test = require('node:test');
-const { buildContent, callGeminiApi, createAiService, listGeminiModels, renderStructuredText, requestGemini } = require('../pipeline/aiService');
+const { buildContent, callGeminiApi, createAiService, geminiConfigured, listGeminiModels, renderStructuredText, requestGemini } = require('../pipeline/aiService');
 
 const record = {
   reconciliation_id: 'a'.repeat(64), invoice_number: 'INV-2026-001',
@@ -183,4 +183,20 @@ test('F-036 normalizes models/ prefix, uses v1beta responseSchema, surfaces reda
     requestGemini({ contents: [] }, { model: 'missing-model' }),
     err => err.code === 'provider_http' && err.status === 404 && err.providerReason === 'NOT_FOUND',
   );
+});
+
+test('F-025 explicitly empty GEMINI_API_KEY does not fall back to .env.local', async t => {
+  const fs = require('node:fs');
+  const original = fs.readFileSync;
+  const previous = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = '';
+  t.after(() => {
+    if (previous === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previous;
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => String(file).endsWith('.env.local')
+    ? 'GEMINI_API_KEY=secret-from-env-local\r\n'
+    : original(file, ...args));
+  assert.equal(geminiConfigured(), false);
+  await assert.rejects(callGeminiApi({ synthetic: true }), /key_unavailable/);
 });

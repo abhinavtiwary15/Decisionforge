@@ -112,6 +112,17 @@ test('F01 F03 G03 L02 authenticate all routes, isolate tenants, persist authoriz
       JSON.stringify(unavailable.body), '| liveness:', health.status);
     assert.equal(ready.status, 200);
     assert.equal(ready.body.gemini.configured, true);
+    assert.equal(ready.body.gemini.status, 'unchecked');
+    const priorKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = '';
+    try {
+      const emptyReady = await request('/api/ready', token);
+      assert.equal(emptyReady.body.gemini.configured, false);
+      assert.equal(emptyReady.body.gemini.status, 'unconfigured');
+    } finally {
+      if (priorKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = priorKey;
+    }
     assert.equal(unavailable.status, 503);
     assert.equal(health.status, 200);
     let throttled;
