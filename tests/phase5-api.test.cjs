@@ -74,10 +74,11 @@ test('F01 F03 G03 L02 authenticate all routes, isolate tenants, persist authoriz
   const posted = { reconciliation_id: ids[0], status: 'escalated', note: 'दस्तावेज़ जाँचें' };
   const detail = '/api/reconciliation/detail?reconciliation_id=';
   await listen(createApp(), async request => {
-    const anonymous = await Promise.all(['/api/health', '/api/clients', '/api/cache-stats', '/api/ready', '/reconciliation', '/api/imports/foo']
+    const anonymous = await Promise.all(['/api/health', '/api/clients', '/api/cache-stats', '/api/ready', '/unknown-non-api', '/api/imports/foo']
       .map(route => request(route)));
-    console.log('Anonymous health, clients, cache, ready, alias and import:', anonymous.map(result => result.status).join(', '));
-    assert.deepEqual(anonymous.map(result => result.status), [200, 401, 401, 401, 401, 401]);
+    console.log('Anonymous health, clients, cache, ready, non-api and import:', anonymous.map(result => result.status).join(', '));
+    assert.deepEqual(anonymous.map(result => result.status), [200, 401, 401, 401, 404, 401]);
+    assert.equal((await request('/.env')).status, 404);
     const aPage = await request('/api/reconciliation', token);
     const bPage = await request('/api/reconciliation', beta);
     assert.deepEqual(aPage.body.data.map(row => row.client_gstin), [a]);

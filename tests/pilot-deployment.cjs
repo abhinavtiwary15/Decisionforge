@@ -58,13 +58,26 @@ test('the built app, authenticated API, and local Python readiness run on one or
     const page = await fetch(base);
     assert.equal(page.status, 200);
     assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(page.headers.get('x-frame-options'), 'DENY');
+    const csp = page.headers.get('content-security-policy') || '';
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.match(csp, /https:\/\/fonts\.googleapis\.com/);
+    assert.match(csp, /https:\/\/fonts\.gstatic\.com/);
     const html = await page.text();
     const asset = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
     assert.ok(asset, 'Built frontend script is referenced');
     const bundle = await fetch(base + asset);
     assert.equal(bundle.status, 200);
     assert.match(bundle.headers.get('cache-control'), /immutable/);
+    assert.equal(bundle.headers.get('x-frame-options'), 'DENY');
+    assert.ok(bundle.headers.get('content-security-policy'));
     await bundle.arrayBuffer();
+    assert.equal((await fetch(base + '/favicon.png')).status, 200);
+    assert.equal((await fetch(base + '/decisionforge-social.png')).status, 200);
+    const spaFallback = await fetch(base + '/unmatched-route');
+    assert.equal(spaFallback.status, 200);
+    assert.match(spaFallback.headers.get('content-type') || '', /text\/html/);
     assert.equal((await fetch(base + '/api/local-ready')).status, 401);
     const health = await fetch(base + '/api/local-ready', authenticated());
     const readiness = await health.json();
@@ -72,7 +85,7 @@ test('the built app, authenticated API, and local Python readiness run on one or
     assert.equal(readiness.import_worker, 'ready');
     assert.equal(readiness.sqlite, 'ready');
     assert.equal(readiness.web_served, true);
-    assert.equal((await fetch(base + '/.env')).status, 401);
+    assert.equal((await fetch(base + '/.env')).status, 404);
     console.log('Pilot smoke: built web 200 | bundle 200 | anonymous readiness 401 | SQLite and Python ready');
   } finally {
     await pilot.stop();

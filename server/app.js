@@ -804,20 +804,47 @@ function createApp(options = {}) {
     const status = [400, 413, 415].includes(error.status) ? error.status : 500;
     return res.status(status).json({ error: status === 500 ? 'Internal server error.' : 'Invalid request body.' });
   });
+  const STATIC_CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+
+  function setStaticHeaders(res, bundled = false) {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Referrer-Policy', 'no-referrer');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Content-Security-Policy', STATIC_CSP);
+    res.set('Cache-Control', bundled ? 'public, max-age=31536000, immutable' : 'no-cache');
+  }
+
   app.use('/api/client-intake', publicIntake);
   app.use('/api', routes, (req, res) => res.status(404).json({ error: 'API route not found.' }));
   if (serveWeb) {
     app.use(express.static(webRoot, {
       redirect: false, dotfiles: 'deny',
       setHeaders(res, filename) {
-        res.set('X-Content-Type-Options', 'nosniff');
-        res.set('Referrer-Policy', 'no-referrer');
         const bundled = path.dirname(filename) === path.join(webRoot, 'assets');
-        res.set('Cache-Control', bundled ? 'public, max-age=31536000, immutable' : 'no-cache');
+        setStaticHeaders(res, bundled);
       },
     }));
   }
-  app.use(routes);
+  app.use((req, res) => {
+    const dotfile = /(?:^|\/)\./.test(req.path);
+    const missingAsset = /\.[a-z0-9]{1,8}$/i.test(req.path);
+    if (serveWeb && ['GET', 'HEAD'].includes(req.method) && !dotfile && !missingAsset) {
+      setStaticHeaders(res, false);
+      return res.sendFile(path.join(webRoot, 'index.html'));
+    }
+    return res.status(404).type('text/plain').send('Not found.');
+  });
   return app;
 }
 
