@@ -272,9 +272,12 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
     const staged = JSON.parse(row.staged_json);
     const parsed = row.kind === 'pr' ? await javascript('normalize', staged, req.body.mapping) : staged;
     const allRows = [...parsed.records, ...parsed.flagged_records].sort((a, b) => a.source_row_number - b.source_row_number);
+    const period = filingPeriod(row.kind, parsed, allRows, row.filing_period || req.body.filing_period);
     const declaredMismatch = parsed.section_summary?.sections.B2B.status === 'mismatch';
     const invalidItc = row.kind === 'gstr2b' ? parsed.flagged_records.filter(record => record.flag_type === 'INVALID_ITC') : [];
-    const quarantined = !allRows.length || declaredMismatch || Boolean(staged.unknown_recipient) ||
+    const nilStatement = row.kind === 'gstr2b' && !allRows.length &&
+      Boolean(parsed.section_summary?.sections?.B2B) && Boolean(period);
+    const quarantined = (!allRows.length && !nilStatement) || declaredMismatch || Boolean(staged.unknown_recipient) ||
       (invalidItc.length > 0 && !parsed.records.length);
     const quarantineReason = staged.unknown_recipient ? 'Statement recipient GSTIN is missing or invalid.'
       : declaredMismatch ? 'Declared statement totals differ from the parsed rows.'
@@ -311,7 +314,7 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
       quality_flags,
       ...(quarantined && { quarantine_reason: quarantineReason }),
       ...(applied ? { mapping_approval: { revision: approval.revision, approved_by: approval.approved_by, source_import_id: approval.import_id } } : {}),
-      filing_period: filingPeriod(row.kind, parsed, allRows, row.filing_period || req.body.filing_period),
+      filing_period: period,
       ...(parsed.section_summary ? { section_summary: parsed.section_summary } : {}),
     }, quarantined);
     if (!committed) throw new ImportError('Import not found or expired.', 404);

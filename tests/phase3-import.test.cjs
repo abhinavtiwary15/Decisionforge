@@ -523,3 +523,110 @@ test('F-022 empty or unset BIGQUERY_PROJECT_ID disables BigQuery, serves local d
     await fs.rm(shutdownDir, { recursive: true, force: true });
   }
 });
+
+test('F-018 SQLite connections enforce PRAGMA foreign_keys = ON across cases, imports, and reviews', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-fk-'));
+  const express = require('express');
+  const { DatabaseSync } = require('node:sqlite');
+  const { createApp } = require('../server/app');
+  const { registerReviewRoutes } = require('../server/reviews');
+  const prior = {
+    ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON,
+    DEMO_MODE: process.env.DEMO_MODE,
+    VERCEL: process.env.VERCEL,
+    DECISIONFORGE_TENANT: process.env.DECISIONFORGE_TENANT,
+    DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+    DECISIONFORGE_IMPORT_DIR: process.env.DECISIONFORGE_IMPORT_DIR,
+    DECISIONFORGE_CASE_DIR: process.env.DECISIONFORGE_CASE_DIR,
+    DECISIONFORGE_REVIEW_DIR: process.env.DECISIONFORGE_REVIEW_DIR,
+  };
+  process.env.ACCESS_USERS_JSON = JSON.stringify([{ ...user(token, 'fk-tenant', [client]), user_id: 'ca', case_role: 'ca' }]);
+  process.env.DEMO_MODE = 'false';
+  delete process.env.VERCEL;
+  process.env.DECISIONFORGE_TENANT = 'fk-tenant';
+  process.env.DECISIONFORGE_DATA_DIR = dir;
+  process.env.DECISIONFORGE_IMPORT_DIR = path.join(dir, 'imports');
+  process.env.DECISIONFORGE_CASE_DIR = path.join(dir, 'cases');
+  process.env.DECISIONFORGE_REVIEW_DIR = path.join(dir, 'reviews');
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const fkStates = [];
+  const originalExec = DatabaseSync.prototype.exec;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql, ...args) {
+    const out = originalExec.call(this, sql, ...args);
+    if (/CREATE TABLE/i.test(String(sql))) {
+      fkStates.push(this.prepare('PRAGMA foreign_keys').get().foreign_keys);
+    }
+    return out;
+  });
+
+  const app = createApp({ dataDir: dir });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = server.address().port;
+
+  const reviewRouter = express.Router();
+  const reviews = registerReviewRoutes(reviewRouter, {
+    findInvoice: async () => ({ client_gstin: client, reconciliation_id: 'a'.repeat(64) }),
+    dataDir: dir, demoMode: () => false,
+  });
+  const reviewApp = express();
+  reviewApp.use((req, _res, next) => { req.auth = { tenant: 'fk-tenant', clients: [client] }; next(); });
+  reviewApp.use('/api', reviewRouter);
+  const reviewServer = reviewApp.listen(0, '127.0.0.1');
+  await once(reviewServer, 'listening');
+  const reviewPort = reviewServer.address().port;
+
+  try {
+    const readyRes = await fetch(`http://127.0.0.1:${port}/api/local-ready`, authenticated());
+    assert.equal(readyRes.status, 200);
+    const revRes = await fetch(`http://127.0.0.1:${reviewPort}/api/reconciliation/review?reconciliation_id=${'a'.repeat(64)}`);
+    assert.equal(revRes.status, 200);
+    assert.ok(fkStates.length >= 3, `Expected at least 3 DB opens, saw ${fkStates.length}`);
+    assert.ok(fkStates.every(state => state === 1), `Expected all SQLite handles to have foreign_keys=1, got ${JSON.stringify(fkStates)}`);
+  } finally {
+    server.closeAllConnections?.();
+    reviewServer.closeAllConnections?.();
+    await Promise.all([
+      new Promise(resolve => server.close(resolve)),
+      new Promise(resolve => reviewServer.close(resolve)),
+    ]);
+    app.locals.close?.();
+    reviews.close?.();
+  }
+});
+
+test('F-014 nil-return GSTR-2B (b2b: []) commits without quarantine and reconciles PR rows as MISSING_IN_2B', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-nil-2b-'));
+  const server = await start(dir);
+  try {
+    const prStage = await upload(server, 'register.csv', 'text/csv', csv);
+    assert.equal(prStage.status, 201);
+    const prIngest = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: prStage.body.import_id, mapping }));
+    assert.equal(prIngest.status, 202);
+
+    const nil2b = { gstin: client, fp: '032026', b2b: [] };
+    const bStage = await upload(server, 'nil2b.json', 'application/json', JSON.stringify(nil2b), 'gstr2b');
+    assert.equal(bStage.status, 201);
+    const bIngest = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: bStage.body.import_id }));
+    assert.equal(bIngest.status, 202);
+    assert.notEqual(bIngest.body.status, 'quarantined');
+
+    const completed = await waitForResult(server, bIngest.body.import_id);
+    assert.equal(completed.status, 'completed');
+
+    const ledger = await server.request('/reconciliation?source=local&client_gstin=' + client);
+    assert.equal(ledger.status, 200);
+    assert.equal(ledger.body.total, 1);
+    assert.equal(ledger.body.data[0].mismatch_type, 'MISSING_IN_2B');
+  } finally {
+    await server.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

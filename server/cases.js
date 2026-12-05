@@ -43,6 +43,7 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
     const connection = new DatabaseSync(database);
     try {
       connection.exec(`
+        PRAGMA foreign_keys = ON;
         PRAGMA busy_timeout = 500;
         PRAGMA journal_mode = WAL;
         PRAGMA synchronous = FULL;

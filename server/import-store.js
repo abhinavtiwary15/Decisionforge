@@ -16,6 +16,7 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(directory, 'imports.sqlite'));
   db.exec(`
+    PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 250;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;

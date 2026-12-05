@@ -34,6 +34,7 @@ function registerReviewRoutes(routes, { findInvoice, dataDir, demoMode }) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     database = new DatabaseSync(path.join(directory, 'reviews.sqlite'));
     database.exec(`
+      PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 250;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
