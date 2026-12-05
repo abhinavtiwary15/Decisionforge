@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const { randomUUID } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 const { buildContent, createAiService, geminiConfigured, geminiStatus } = require('../pipeline/aiService.js');
@@ -178,23 +179,55 @@ function createApp(options = {}) {
 
   // Client registry JSON storage path for newly onboarded clients
   const CLIENT_REGISTRY_FILE = path.join(dataDir, 'client_registry.json');
+  let registryQueue = Promise.resolve();
 
-  const TEST_GSTIN_RE = /(9999|8888|0000|SMOKE|TEST)/i;
-  function isTestGstin(gstin) {
-    if (!gstin || typeof gstin !== 'string') return false;
-    return TEST_GSTIN_RE.test(gstin.trim());
+  function sanitizeClientName(raw, fallback) {
+    if (typeof raw !== 'string') return fallback;
+    const cleaned = raw.replace(/\p{Cc}+/gu, ' ').replace(/\s+/g, ' ').trim();
+    return cleaned || fallback;
   }
 
   function getRegisteredClientsLocal() {
     try {
       if (fs.existsSync(CLIENT_REGISTRY_FILE)) {
         const rows = JSON.parse(fs.readFileSync(CLIENT_REGISTRY_FILE, 'utf8'));
-        return (rows || []).filter(r => !isTestGstin(r.client_gstin));
+        return Array.isArray(rows) ? rows.filter(r => r && r.client_gstin) : [];
       }
-    } catch (err) {
+    } catch {
       console.warn('Failed to read client_registry.json:');
     }
     return [];
+  }
+
+  async function withRegistryLock(action) {
+    const run = registryQueue.then(async () => {
+      const dir = path.dirname(CLIENT_REGISTRY_FILE);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const lockFile = CLIENT_REGISTRY_FILE + '.lock';
+      const deadline = Date.now() + 3000;
+      let fd;
+      while (fd === undefined) {
+        try {
+          fd = fs.openSync(lockFile, 'wx', 0o600);
+        } catch (err) {
+          if (err.code !== 'EEXIST') throw err;
+          try {
+            const stat = fs.statSync(lockFile);
+            if (Date.now() - stat.mtimeMs > 10_000) fs.unlinkSync(lockFile);
+          } catch { /* lock already released */ }
+          if (Date.now() >= deadline) throw new Error('Timed out acquiring client registry lock.', { cause: err });
+          await new Promise(resolve => setTimeout(resolve, 15));
+        }
+      }
+      try {
+        return await action();
+      } finally {
+        try { fs.closeSync(fd); } catch { /* ignore */ }
+        try { fs.unlinkSync(lockFile); } catch { /* ignore */ }
+      }
+    });
+    registryQueue = run.catch(() => {});
+    return run;
   }
 
   async function getRegisteredClients(req) {
@@ -207,7 +240,7 @@ function createApp(options = {}) {
           params: paramsFor(req)
         });
         bqRows = fixtures(req, rows || []);
-      } catch (err) {
+      } catch {
         console.warn('[client_registry] BQ read failed:');
       }
     }
@@ -231,16 +264,22 @@ function createApp(options = {}) {
       throw new Error('Client onboarding is unavailable in this deployment.');
     }
 
-    try {
+    return withRegistryLock(() => {
       const registered = getRegisteredClientsLocal();
+      if (registered.some(c => c.client_gstin === newEntry.client_gstin && (!c.tenant || c.tenant === newEntry.tenant))) {
+        return { conflict: true };
+      }
       registered.push(newEntry);
-      const dir = path.dirname(CLIENT_REGISTRY_FILE);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(CLIENT_REGISTRY_FILE, JSON.stringify(registered, null, 2), 'utf8');
+      const tmp = `${CLIENT_REGISTRY_FILE}.${randomUUID()}.tmp`;
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(registered, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmp, CLIENT_REGISTRY_FILE);
+      } catch (err) {
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+        throw new Error('Failed to save client locally.', { cause: err });
+      }
       return { success: true };
-    } catch (err) {
-      throw new Error('Failed to save client locally.', { cause: err });
-    }
+    });
   }
 
   routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, clients: req.auth.clients, named_firm: req.namedFirm,
@@ -273,7 +312,7 @@ function createApp(options = {}) {
       DUPLICATE_CLAIM: 'duplicate_claim_count',
     };
     for (const r of rows) {
-      if (!r.client_gstin || isTestGstin(r.client_gstin) || !r.risk_label) continue;
+      if (!r.client_gstin || !r.risk_label) continue;
       const summary = ensure(r.client_gstin);
       summary.total_invoice_count++;
       const field = countMap[r.mismatch_type];
@@ -282,7 +321,7 @@ function createApp(options = {}) {
       summary.total_itc_at_risk += parseFloat(r.itc_at_risk) || 0;
     }
     for (const flag of quality) {
-      if (!flag.client_gstin || isTestGstin(flag.client_gstin)) continue;
+      if (!flag.client_gstin) continue;
       ensure(flag.client_gstin).invalid_gstin_count++;
     }
     return [...byClient.values()].map(c => ({
@@ -363,7 +402,7 @@ function createApp(options = {}) {
           query: `SELECT ${columns('reconciliation_summary_by_client')} FROM ${tableName('reconciliation_summary_by_client')} WHERE ${scope}`,
           params: paramsFor(req),
         });
-        bqClients = fixtures(req, rows.map(normalizeClientRow)).filter(c => !isTestGstin(c.client_gstin));
+        bqClients = fixtures(req, rows.map(normalizeClientRow)).filter(c => Boolean(c.client_gstin));
       } catch (err) {
         console.warn('[/api/clients] BQ failed:');
         return unavailable(res);
@@ -390,7 +429,7 @@ function createApp(options = {}) {
       ...(registeredByGstin.get(c.client_gstin)?.client_name ? { client_name: registeredByGstin.get(c.client_gstin).client_name } : {}),
     }));
     registered.forEach(reg => {
-      if (reg.client_gstin && !existingGstins.has(reg.client_gstin) && !isTestGstin(reg.client_gstin)) {
+      if (reg.client_gstin && !existingGstins.has(reg.client_gstin)) {
         merged.push({
           client_gstin: reg.client_gstin,
           client_name: reg.client_name || reg.client_gstin,
@@ -407,7 +446,7 @@ function createApp(options = {}) {
       }
     });
 
-    return res.json(merged.filter(c => c.client_gstin && !isTestGstin(c.client_gstin)));
+    return res.json(merged.filter(c => Boolean(c.client_gstin)));
   });
 
   // 1b. POST /api/clients  (Onboard new client)
@@ -427,15 +466,19 @@ function createApp(options = {}) {
     if (client_name !== undefined && (typeof client_name !== 'string' || client_name.length > 160)) {
       return res.status(400).json({ error: 'Client name must be a string of at most 160 characters.' });
     }
+    const sanitizedName = sanitizeClientName(client_name, cleanGstin);
     const registered = await getRegisteredClients(req);
     if (registered.some(c => c.client_gstin === cleanGstin)) {
       return res.status(409).json({ error: `Client GSTIN ${cleanGstin} is already onboarded.` });
     }
 
-    const newEntry = { client_gstin: cleanGstin, client_name: client_name || cleanGstin, createdAt: new Date().toISOString() };
+    const newEntry = { client_gstin: cleanGstin, client_name: sanitizedName, createdAt: new Date().toISOString() };
 
     try {
-      await saveRegisteredClient({ ...newEntry, tenant: req.auth.tenant });
+      const saved = await saveRegisteredClient({ ...newEntry, tenant: req.auth.tenant });
+      if (saved?.conflict) {
+        return res.status(409).json({ error: `Client GSTIN ${cleanGstin} is already onboarded.` });
+      }
       clearCache('/api/clients');
       return res.json({ success: true, client: newEntry });
     } catch (err) {

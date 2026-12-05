@@ -187,3 +187,60 @@ test('G03 hosted review storage uses a scoped atomic key and fails closed when m
     console.log('Hosted Redis fixture:', result.status, result.body.status, '| separate keys:', values.size);
   });
 });
+
+test('F-009 F-010 concurrent onboarding preserves distinct clients, prevents duplicates, sanitizes names, and stops hiding valid GSTINs with 0000/8888/9999', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-f009-f010-'));
+  const validPanEdgeGstins = ['27ABCDE0000F1Z5', '29ABCDE8888G1Z3', '07ABCDE9999H1Z2', '09ABCDE1234K1Z8'];
+  const prior = {
+    ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON,
+    DEMO_MODE: process.env.DEMO_MODE,
+    VERCEL: process.env.VERCEL,
+    BIGQUERY_PROJECT_ID: process.env.BIGQUERY_PROJECT_ID,
+    DECISIONFORGE_TENANT: process.env.DECISIONFORGE_TENANT,
+    DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+    DECISIONFORGE_IMPORT_DIR: process.env.DECISIONFORGE_IMPORT_DIR,
+    DECISIONFORGE_CASE_DIR: process.env.DECISIONFORGE_CASE_DIR,
+    DECISIONFORGE_REVIEW_DIR: process.env.DECISIONFORGE_REVIEW_DIR,
+  };
+  process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'firmRace', validPanEdgeGstins)]);
+  process.env.DEMO_MODE = 'false';
+  delete process.env.VERCEL;
+  delete process.env.BIGQUERY_PROJECT_ID;
+  process.env.DECISIONFORGE_TENANT = 'firmRace';
+  process.env.DECISIONFORGE_DATA_DIR = dir;
+  process.env.DECISIONFORGE_IMPORT_DIR = path.join(dir, 'imports');
+  process.env.DECISIONFORGE_CASE_DIR = path.join(dir, 'cases');
+  process.env.DECISIONFORGE_REVIEW_DIR = path.join(dir, 'reviews');
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const app = require('../server/app').createApp({ dataDir: dir });
+  try {
+    await listen(app, async request => {
+      // Concurrent distinct client writes + concurrent duplicate writes for the same GSTIN
+      const [r0, r1, r2, r3a, r3b] = await Promise.all([
+        request('/api/clients', token, { client_gstin: validPanEdgeGstins[0], client_name: '  Zero\n\tPan\rLtd  ' }),
+        request('/api/clients', token, { client_gstin: validPanEdgeGstins[1], client_name: 'Eight Pan Corp' }),
+        request('/api/clients', token, { client_gstin: validPanEdgeGstins[2], client_name: 'Nine Pan LLP' }),
+        request('/api/clients', token, { client_gstin: validPanEdgeGstins[3], client_name: 'Race Winner' }),
+        request('/api/clients', token, { client_gstin: validPanEdgeGstins[3], client_name: 'Race Duplicate' }),
+      ]);
+      assert.equal(r0.status, 200);
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+      assert.deepEqual([r3a.status, r3b.status].sort((x, y) => x - y), [200, 409]);
+      assert.equal(r0.body.client.client_name, 'Zero Pan Ltd');
+
+      const listed = await request('/api/clients', token);
+      assert.equal(listed.status, 200);
+      assert.deepEqual(listed.body.map(c => c.client_gstin).sort(), [...validPanEdgeGstins].sort());
+    });
+  } finally {
+    app.locals.close?.();
+  }
+});
