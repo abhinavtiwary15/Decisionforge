@@ -24,9 +24,19 @@ const rowList = Array.from({ length: 50 }, (_, index) => ({
 
 test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard and real exports', { timeout: 60000 }, async t => {
   const app = express();
+  app.get('/api/client-intake', (req, res) => req.get('Authorization') === 'Intake ' + 'x'.repeat(43)
+    ? res.json({ client, period: '2026-03', kinds: ['pr'], receipts: [{ kind: 'pr', status: 'staged', import_id: 'fixture-receipt' }] })
+    : res.sendStatus(404));
   const requests = [];
   let oldRequestClosed = false;
   let reconciliationOutage = false;
+  let caseRecord = null;
+  const qualityId = 'f'.repeat(64);
+  const duplicateId = 'd'.repeat(64);
+  const qualityInvoice = { ...invoice, reconciliation_id: qualityId, invoice_number: 'MISSING-AMOUNT',
+    mismatch_type: null, flag_type: 'UNKNOWN_AMOUNT', validation_error: 'The register amount is missing.' };
+  const duplicateInvoice = { ...invoice, reconciliation_id: duplicateId, invoice_number: 'DUPLICATE-1',
+    mismatch_type: 'DUPLICATE_CLAIM', case_evidence_archived: true, invoice_id: 'extra-register-row' };
   const downloads = await fs.mkdtemp(path.join(os.tmpdir(), 'df-browser-downloads-'));
   app.get('/api/session', (req, res) => req.get('Authorization') === 'Bearer browser-test-token'
     ? res.json({ tenant: 'browser-test', imports_enabled: true, clients: [client, empty] }) : res.status(401).json({ error: 'Access denied.' }));
@@ -34,7 +44,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   app.get('/api/clients', (_, res) => res.json([client, empty].map(client_gstin => ({ client_gstin }))));
   app.get('/api/benchmark', (_, res) => res.json([]));
   app.get('/api/data-quality', (req, res) => req.query.client_gstin === empty
-    ? res.status(503).json({ error: 'Fixture quality unavailable' }) : res.json([]));
+    ? res.status(503).json({ error: 'Fixture quality unavailable' }) : res.json([qualityInvoice]));
   app.get('/api/analytics/risk-by-client', (_, res) => res.json([]));
   app.get('/api/analytics/trend', (req, res) => res.json(req.query.client_gstin === empty ? [] : [{ filing_period: '2025-01' }]));
   app.get('/api/reconciliation', (req, res) => {
@@ -63,7 +73,82 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
     res.json({ snapshot_at: '2026-11-28T08:00:00.000Z', total: rows.length, source: 'bigquery', data: { rows } });
   });
   app.get('/api/reconciliation/review', (_, res) => res.json({ status: 'open', note: '', updated_at: null }));
-  app.get('/api/reconciliation/detail', (_, res) => res.json(invoice));
+  app.get('/api/reconciliation/detail', (req, res) => res.json(
+    req.query.reconciliation_id === qualityId ? qualityInvoice :
+      req.query.reconciliation_id === duplicateId ? duplicateInvoice : invoice));
+  app.get('/api/close-periods', (_, res) => res.json({ can_manage: true, next_offset: null, clients: [client], data: [{
+    id: 'period-a', client_gstin: client, filing_period: '2026-03', owner_user_id: 'associate',
+    reviewer_user_id: 'partner', due_date: '2026-04-15', revision: 1,
+    inputs: { coverage: 'missing', summary: null, blocker: 'Missing GSTR-2B statement' },
+    case_count: 1, handoffs: [], cases: [{
+      id: 'fixture-case', reconciliation_id: id, invoice_number: 'IN-1', status: 'open', blocker: 'Investigation open',
+      owner_user_id: 'associate', itc_at_risk: null,
+    }],
+  }] }));
+  app.get('/api/close-members/:client', (_, res) => res.json([
+    { user_id: 'associate', role: 'associate' }, { user_id: 'partner', role: 'ca' },
+  ]));
+  const signedPack = { version: 1, signer: 'partner', signed_at: '2026-04-01T00:00:00Z', digest: 'signed-fixture' };
+  app.get('/api/close-periods/:id/pack', (_, res) => res.json({ preview: null, can_sign: false, versions: [signedPack] }));
+  app.get('/api/close-periods/:id/pack/1', (_, res) => res.json({ ...signedPack, payload: { row_count: 1, rows: [invoice] } }));
+  app.get('/api/close-periods/:id/intake-requests', (_, res) => res.json({ data: [], can_manage: true }));
+  const quarantinedId = '11111111-1111-4111-8111-111111111111';
+  app.get('/api/import-exceptions', (_, res) => res.json({ next_offset: null, data: [{
+    import_id: quarantinedId, client_gstin: client, filing_period: '2026-03', kind: 'gstr2b',
+    status: 'quarantined', first_issue: 'Declared statement totals differ from the parsed rows.',
+  }] }));
+  app.get('/api/imports/:id', (req, res) => res.json({ import_id: req.params.id, client_gstin: client,
+    filing_period: '2026-03', kind: 'gstr2b', status: 'quarantined' }));
+  app.get('/api/cases', (req, res) => {
+    if (req.query.reconciliation_id === duplicateId) return res.json({
+      id: 'duplicate-fixture', reconciliation_id: duplicateId, owner_user_id: 'associate',
+      can_sign_off: true, status: 'awaiting_ca_signoff', evidence_version: 2, signoffs: [],
+      evidence: [{ version: 1, record: duplicateInvoice }, { version: 2, record: {
+        ...invoice, invoice_id: 'remaining-register-row', gstr2b_id: 'matched-statement-row', mismatch_type: 'CLEAN_MATCH',
+        case_resolution: 'duplicate_removed', canonical_reconciliation_id: id,
+      } }],
+    });
+    if (req.query.reconciliation_id === qualityId) return res.json({
+      id: 'quality-case', client_gstin: client, close_period_id: 'period-a', can_sign_off: true,
+      status: 'open', evidence_version: 1, owner_user_id: 'fixture-ca', signoffs: [], outreach: null,
+      evidence: [{ version: 1, record: qualityInvoice }],
+      investigation: { evidence_version: 1, action: 'request_corrected_source', source: 'rules', trace: [],
+        document_request: { kinds: ['pr'], filing_period: '2026-03' } },
+    });
+    return caseRecord ? res.json(caseRecord) : res.status(404).json({ code: 'CASE_NOT_FOUND' });
+  });
+  app.post('/api/cases', (_, res) => {
+    caseRecord = {
+      id: 'fixture-case', owner_user_id: 'fixture-ca', status: 'open', can_sign_off: true, evidence_version: 1,
+      evidence: [{ version: 1, record: { ...invoice, invoice_id: 'purchase-fixture' } }], signoffs: [],
+      memory: { vendor_gstin: invoice.vendor_gstin, mismatch_type: invoice.mismatch_type,
+        contact: { active: 1, revision: 1, value: 'vendor@example.test', approved_by: 'fixture-ca', source: 'Vendor master' },
+        playbook: null },
+    };
+    res.status(201).json(caseRecord);
+  });
+  app.post('/api/cases/:id/evidence', express.json(), (req, res) => {
+    assert.equal(req.body.expected_version, 1);
+    caseRecord.status = 'awaiting_ca_signoff';
+    caseRecord.evidence_version = 2;
+    caseRecord.evidence.push({ version: 2, record: { ...invoice, mismatch_type: 'CLEAN_MATCH',
+      invoice_id: 'purchase-fixture', gstr2b_id: 'statement-fixture' } });
+    res.json(caseRecord);
+  });
+  app.post('/api/cases/:id/investigate', (_req, res) => {
+    caseRecord.investigation = {
+      evidence_version: 1, action: 'request_statement', source: 'rules',
+      document_request: { filing_period: '2026-03' },
+      trace: [{ tool: 'inspect_statement', result: { covered: false } }],
+    };
+    res.json(caseRecord);
+  });
+  app.post('/api/cases/:id/sign-off', express.json(), (req, res) => {
+    assert.equal(req.body.expected_version, 2);
+    caseRecord.status = 'closed';
+    caseRecord.signoffs.push({ evidence_version: 2, actor_user_id: 'fixture-ca', signed_at: '2026-12-04T08:00:00Z' });
+    res.json(caseRecord);
+  });
   app.get('/api/communication/draft', (_, res) => res.json({ draft: 'दस्तावेज़ जाँचें', source: 'template' }));
   app.use(express.static('dist'));
   const server = app.listen(0, '127.0.0.1');
@@ -154,6 +239,24 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
       writeText: () => new Promise((resolve, reject) => { window.releaseCopy = resolve; window.rejectCopy = reject; }),
     }, configurable: true });
   });
+  await button('Open case');
+  await visible('Original evidence');
+  await page.waitForFunction(() => {
+    const summary = [...document.querySelectorAll('summary')].find(item => item.textContent.includes('Firm memory for this client'));
+    if (!summary) return false;
+    summary.click();
+    return true;
+  });
+  await visible('Vendor master');
+  await button('Investigate case');
+  await visible('Request the filing-period statement');
+  await visible('Rule-based planner');
+  await button('Refresh evidence');
+  await visible('Awaiting CA sign-off');
+  await visible('statement-fixture');
+  await button('Sign off and close');
+  await visible('Version 2 signed by fixture-ca');
+  console.log('Browser case opened, displayed source rows, and sent the displayed evidence version for CA sign-off.');
   await button('Draft Vendor Follow-Up');
   await page.waitForFunction(() => document.querySelector('textarea')?.value === 'दस्तावेज़ जाँचें');
   await button('Copy to Clipboard');
@@ -234,6 +337,52 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   await page.evaluate(() => { location.hash = '#/risk'; });
   await visible('Invoice exposures unavailable.');
   assert.equal(await page.evaluate(() => document.body.innerText.includes('No high-exposure invoices found.')), false);
+  await page.evaluate(() => { location.hash = '#/close'; });
+  await visible('Missing GSTR-2B statement');
+  await visible('Period ITC at risk unavailable');
+  await button('Edit assignment');
+  await page.waitForFunction(() => document.querySelector('select[name="owner_user_id"]')?.value === 'associate');
+  await button('Cancel');
+  await button('Review close pack');
+  await visible('Reconcile the latest register and statement');
+  await visible('Version 1 signed by partner');
+  await button('Download version 1');
+  const savedPack = JSON.parse(await download('.json'));
+  assert.equal(savedPack.signer, 'partner');
+  assert.equal(savedPack.payload.rows[0].invoice_number, 'IN-1');
+  await page.click('a[href="#/invoice/' + id + '"]');
+  await page.waitForFunction(() => location.hash.startsWith('#/invoice/'));
+  console.log('Browser close board showed missing coverage, retained its assignment, and opened the invoice.');
+  await page.evaluate(() => { location.hash = '#/close'; });
+  await page.click('a[href="#/quarantine"]');
+  await visible('Declared statement totals differ from the parsed rows.');
+  await page.click('a[href="#/upload/' + client + '/' + quarantinedId + '"]');
+  await visible('Quarantined. No rows from this import were used for reconciliation.');
+  console.log('Chrome opened the quarantined receipt from the import exceptions queue.');
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await button('Expand List');
+  const amountLink = await page.waitForSelector('a[href="#/invoice/' + qualityId + '"]');
+  await amountLink.click();
+  await visible('Missing invoice amounts');
+  await visible('This record is excluded from ITC exposure.');
+  await button('Open document requests');
+  await page.waitForSelector('input[value="pr"]:checked');
+  assert.equal(await page.$('input[value="gstr2b"]:checked'), null);
+  assert.equal(await page.$('input[name="recipient"]'), null);
+  console.log('Chrome routed the unknown amount from Data Quality to a preselected Purchase Register request.');
+  await page.evaluate(duplicate => { location.hash = '#/invoice/' + duplicate; }, duplicateId);
+  await visible('Internal duplicate review');
+  await visible('extra-register-row');
+  await visible('Duplicate removed. Remaining claim matches the statement.');
+  const originalClaim = await page.waitForSelector('a[href="#/invoice/' + id + '"]');
+  await originalClaim.click();
+  await page.waitForFunction(reconciliation => location.hash === '#/invoice/' + reconciliation, {}, id);
+  console.log('Chrome displayed archived duplicate evidence and navigated to the retained claim.');
   assert.deepEqual(errors, []);
+  await page.goto(url + '?client=fixture#/intake/' + 'x'.repeat(43));
+  await visible('Submit GST documents');
+  await visible('Received · Receipt fixture-receipt');
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('Sign in to DecisionForge')), false);
+  console.log('Chrome client upload page rendered the scoped receipt without a firm session.');
   console.log('Browser Chrome downloads:', csv.length, 'CSV bytes,', pdf.length, 'PDF bytes and embedded font');
 });

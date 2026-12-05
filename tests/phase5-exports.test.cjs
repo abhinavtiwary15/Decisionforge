@@ -2,6 +2,52 @@ const assert = require('node:assert/strict');
 const { parse } = require('csv-parse/sync');
 const fs = require('node:fs');
 const test = require('node:test');
+const { createHash } = require('node:crypto');
+const PDFDocument = require('pdfkit');
+
+test('signed working paper verifies the saved digest and retains every source row and case decision', async () => {
+  const { verifySignedClosePack, closePackSections, createClosePackPdf } = await import('../src/close-pack-pdf.mjs');
+  const rows = Array.from({ length: 28 }, (_, index) => ({
+    invoice_number: 'IN-' + index, vendor_gstin: '07AAAAA0000A1Z5',
+    invoice_id: 'register-row-' + index, gstr2b_id: 'statement-row-' + index, mismatch_type: 'CLEAN_MATCH',
+    pr_total_itc_claimed: 180, b_itc_available: 180, itc_at_risk: 0,
+  }));
+  const payload = {
+    assignment: { client_gstin: '29BBBBB1111B2Z6', filing_period: '2026-03' },
+    reconciled_at: '2026-04-01T08:00:00.000Z',
+    row_count: rows.length, rows, summary: { clean_matches: rows.length, adjustments: 0, itc_at_risk_cents: 0 },
+    inputs: [{ id: 'fixture-register', kind: 'pr', committed_at: 1775030400000 }],
+    unresolved: [{ invoice_number: 'UNMATCHED', reason: 'MISSING_IN_2B', owner_user_id: 'partner' }],
+    cases: [{ id: 'case-fixture', owner_user_id: 'partner', evidence: [{ version: 1, record: rows[0] }],
+      signoffs: [{ evidence_version: 1, actor_user_id: 'partner', signed_at: '2026-04-01T09:00:00Z' }],
+      messages: [{ kind: 'first', state: 'sent', body: 'कृपया विवरण जाँचें।' }],
+      events: [{ event_number: 1, kind: 'supplier_reply', recorded_at: '2026-04-01T08:30:00.000Z', details: {} }],
+    }],
+  };
+  const record = { version: 1, signer: 'partner', signed_at: '2026-04-01T09:00:00Z',
+    carry_period: '2026-04', disposition: 'Carry this item forward.',
+    digest: createHash('sha256').update(JSON.stringify(payload)).digest('hex'), payload,
+  };
+  await verifySignedClosePack(record);
+  await assert.rejects(verifySignedClosePack({ ...record, payload: { ...payload, rows: rows.slice(1) } }), /incomplete/);
+  await assert.rejects(verifySignedClosePack({ ...record, payload: { ...payload, reconciled_at: 'changed' } }), /digest/);
+  const sections = new Map(closePackSections(payload));
+  assert.equal(sections.get('Reconciliation rows').length, rows.length);
+  assert.match(sections.get('Reconciliation rows').at(-1).join(' '), /register-row-27.*statement-row-27/);
+  assert.match(sections.get('Case decisions and correspondence')[0].join(' '), /supplier reply/);
+
+  const font = fs.readFileSync('public/fonts/NotoSansDevanagari.ttf');
+  const doc = createClosePackPdf(PDFDocument, font, record);
+  const chunks = [];
+  const pdf = new Promise((resolve, reject) => {
+    doc.on('data', chunk => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks)));
+    doc.on('error', reject);
+  });
+  doc.end();
+  assert.match((await pdf).toString('binary'), /%PDF-.*\n[\s\S]*\/FontFile2\b/);
+  console.log('Signed working paper: verified digest | retained all 28 rows and case evidence | embedded font');
+});
 
 test('G03 hash routes round-trip screen and reconciliation identity', async () => {
   const { pageHash, parseRoute } = await import('../src/routes.mjs');

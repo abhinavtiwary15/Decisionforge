@@ -17,13 +17,16 @@ const b2b = { gstin: client, fp: '032026', b2b: [{ ctin: vendor, inv: [
   { inum: 'INV-1', idt: '2026-03-10', txval: 1000, itc_available: 180 },
 ] }] };
 
-async function start(directory, { hosted = false, tenant = 'test-tenant' } = {}) {
+async function start(directory, { hosted = false, tenant = 'test-tenant', intake = false } = {}) {
   const child = spawn(process.execPath, ['-e', `
     const app = require('./api/index.js');
     const server = app.listen(0, '127.0.0.1', () => console.log('LISTEN ' + server.address().port));
   `], { env: { ...process.env, VERCEL: hosted ? '1' : '', DEMO_MODE: 'false',
-    ACCESS_USERS_JSON: JSON.stringify([user(token, tenant, [client, otherClient])]),
-    DECISIONFORGE_IMPORT_DIR: directory, DECISIONFORGE_TENANT: tenant, BIGQUERY_CREDENTIALS: 'disabled-for-test' },
+    ACCESS_USERS_JSON: JSON.stringify([intake ? { ...user(token, tenant, [client, otherClient]), user_id: 'partner', case_role: 'ca' }
+      : user(token, tenant, [client, otherClient])]),
+    DECISIONFORGE_IMPORT_DIR: directory, DECISIONFORGE_CASE_DIR: directory,
+    DECISIONFORGE_INTAKE_ORIGIN: intake ? 'http://localhost:3000' : '',
+    DECISIONFORGE_TENANT: tenant, BIGQUERY_CREDENTIALS: 'disabled-for-test' },
   windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let errors = '';
   child.stderr.on('data', data => { errors += data; });
@@ -39,6 +42,12 @@ async function start(directory, { hosted = false, tenant = 'test-tenant' } = {})
     });
   });
   return {
+    async intake(url, key, options = {}) {
+      const response = await fetch('http://127.0.0.1:' + port + '/api' + url, {
+        ...options, headers: { ...options.headers, Authorization: 'Intake ' + key },
+      });
+      return { status: response.status, body: await response.json() };
+    },
     async request(url, options) {
       const response = await fetch('http://127.0.0.1:' + port + '/api' + url, authenticated(options));
       return { status: response.status, body: await response.json() };
@@ -51,6 +60,67 @@ async function start(directory, { hosted = false, tenant = 'test-tenant' } = {})
     },
   };
 }
+
+test('client upload link isolates document kinds, verifies a GSTR-2B, deduplicates and hands files to staff', { timeout: 30000 }, async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'df-intake-test-'));
+  const server = await start(directory, { intake: true });
+  try {
+    const period = await server.request('/close-periods', json({ client_gstin: client, filing_period: '2026-03',
+      owner_user_id: 'partner', reviewer_user_id: 'partner', due_date: '2026-04-17', expected_revision: 0 }));
+    assert.equal(period.status, 201, JSON.stringify(period.body));
+    const requests = '/close-periods/' + period.body.id + '/intake-requests';
+    async function issue(kinds) {
+      const response = await server.request(requests, json({ kinds }));
+      assert.equal(response.status, 201);
+      return { ...response.body, key: new URL(response.body.url).hash.split('/').at(-1) };
+    }
+    async function submit(link, kind, content) {
+      const body = new FormData();
+      const register = kind === 'pr';
+      body.append('file', new Blob([register ? content : JSON.stringify(content)],
+        { type: register ? 'text/csv' : 'application/json' }), register ? 'fixture.csv' : 'fixture.json');
+      return server.intake('/client-intake/' + kind + '?client_gstin=' + otherClient, link.key, { method: 'POST', body });
+    }
+    const statementLink = await issue(['gstr2b']);
+    assert.equal((await server.intake('/clients', statementLink.key)).status, 401);
+    assert.equal((await submit(statementLink, 'pr', csv)).status, 404);
+    assert.equal((await submit(statementLink, 'gstr2b', { ...b2b, gstin: otherClient })).status, 422);
+    assert.equal((await submit(statementLink, 'gstr2b', { ...b2b, fp: '042026' })).status, 422);
+    const statement = await submit(statementLink, 'gstr2b', b2b);
+    assert.equal(statement.status, 202, JSON.stringify(statement.body));
+    const secondLink = await issue(['gstr2b']);
+    assert.equal((await submit(secondLink, 'gstr2b', b2b)).body.import_id, statement.body.import_id);
+    const registerLink = await issue(['pr']);
+    const register = await submit(registerLink, 'pr', csv);
+    assert.equal(register.status, 202);
+    assert.equal((await submit(registerLink, 'pr', csv)).body.import_id, register.body.import_id);
+    assert.equal((await submit(registerLink, 'pr', csv.replace('INV-1', 'INV-2'))).status, 409);
+    assert.equal((await status(server, register.body.import_id)).body.filing_period, '2026-03');
+    const mappingRequest = { client_gstin: client, import_id: register.body.import_id, mapping, expected_revision: 0 };
+    assert.equal((await server.request('/purchase-register/save-mapping', json(mappingRequest))).body.revision, 1);
+    assert.equal((await server.request('/purchase-register/save-mapping', json(mappingRequest))).status, 409);
+    const similar = await upload(server, 'other-register.csv', 'text/csv', csv.replace('INV-1', 'INV-9'));
+    assert.deepEqual(similar.body.mappingApproval, { revision: 1, approved_by: 'partner' });
+    assert.equal((await status(server, register.body.import_id, otherClient)).status, 404);
+    const periods = await server.request(requests);
+    assert.equal(periods.body.data[0].receipts[0].import_id, register.body.import_id);
+    assert.equal(JSON.stringify(periods.body).includes(registerLink.key), false);
+    assert.equal((await server.request(requests + '/' + registerLink.id + '/revoke', json({}))).status, 200);
+    assert.equal((await server.intake('/client-intake', registerLink.key)).status, 404);
+    assert.equal((await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: register.body.import_id,
+      mapping, filing_period: '2026-04' }))).status, 422);
+    const pr = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: register.body.import_id, mapping }));
+    assert.equal(pr.body.status, 'awaiting_counterpart');
+    assert.deepEqual(pr.body.mapping_approval, { revision: 1, approved_by: 'partner', source_import_id: register.body.import_id });
+    await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: statement.body.import_id }));
+    const result = await waitForResult(server, statement.body.import_id);
+    assert.equal(result.status, 'completed');
+    assert.equal(result.reconciliation.clean_matches, 1);
+    console.log('Scoped uploads: wrong recipient and month rejected | duplicate receipt reused | revoked link denied | real reconciliation clean matches:', result.reconciliation.clean_matches);
+  } finally {
+    await server.stop();
+  }
+});
 
 function json(body) {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
@@ -163,6 +233,22 @@ test('C01 C04 staged import, scoped atomic mapping, committed rows and results s
     assert.equal(mismatch.body.section_summary.sections.B2B.status, 'mismatch');
     const quarantined = await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: mismatch.body.import_id }));
     assert.equal(quarantined.body.status, 'quarantined');
+    const exceptions = await server.request('/import-exceptions');
+    assert.equal(exceptions.status, 200);
+    assert.deepEqual(exceptions.body.data.map(row => row.import_id), [mismatch.body.import_id]);
+    assert.match(exceptions.body.data[0].first_issue, /totals differ/);
+    assert.equal((await server.request('/import-exceptions?offset=-1')).status, 400);
+    for (const endpoint of ['/reconciliation', '/exports?type=ledger']) {
+      const blocked = await server.request(endpoint + (endpoint.includes('?') ? '&' : '?') + 'source=local&client_gstin=' + client);
+      assert.equal(blocked.status, 409);
+      assert.equal(blocked.body.code, 'LOCAL_IMPORT_BLOCKED');
+    }
+    assert.equal((await server.request('/reconciliation/detail?reconciliation_id=' + ledger.body.data[0].reconciliation_id)).status, 503);
+    const replacement = await upload(server, 'replacement.json', 'application/json', JSON.stringify(b2b), 'gstr2b');
+    await server.request('/purchase-register/ingest', json({ client_gstin: client, import_id: replacement.body.import_id }));
+    assert.equal((await waitForResult(server, replacement.body.import_id)).status, 'completed');
+    assert.equal((await server.request('/reconciliation?source=local&client_gstin=' + client)).body.total, 1);
+    console.log('Quarantine queue retained the receipt, blocked stale financial data, and cleared the financial block on replacement.');
   } finally {
     await server.stop();
   }
