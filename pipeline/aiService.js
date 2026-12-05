@@ -199,7 +199,7 @@ async function requestGemini(body, { model = process.env.GEMINI_MODEL || DEFAULT
       try {
         reason = safeProviderReason(await readBounded(response, controller));
       } catch {
-        reason = null;
+        /* ignore unreadable error body */
       }
       controller.abort();
       throw new GeminiError('provider_http', response.status, reason);
@@ -242,7 +242,7 @@ async function listGeminiModels({ timeoutMs = 8000 } = {}) {
     });
     if (!response.ok) {
       let reason = null;
-      try { reason = safeProviderReason(await readBounded(response, controller)); } catch { reason = null; }
+      try { reason = safeProviderReason(await readBounded(response, controller)); } catch { /* ignore unreadable error body */ }
       controller.abort();
       throw new GeminiError('provider_http', response.status, reason);
     }
