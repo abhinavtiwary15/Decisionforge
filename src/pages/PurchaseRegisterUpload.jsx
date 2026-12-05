@@ -24,6 +24,7 @@ const STATUS = {
   completed: 'Rows stored locally and reconciled.',
   quarantined: 'Quarantined. No rows from this import were used for reconciliation.',
   failed: 'Rows stored locally. Reconciliation failed.',
+  expired: 'The uncommitted upload expired. Ask the CA for a new upload link.',
 };
 const inputClass = 'w-full border border-ink/25 bg-paper p-2 text-sm';
 const buttonClass = 'border border-ink/50 px-4 py-2 font-semibold text-sm disabled:opacity-50';
@@ -49,19 +50,20 @@ function SectionSummary({ summary }) {
   );
 }
 
-export default function PurchaseRegisterUpload({ setCurrentPage }) {
+export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, intakeId }) {
   const context = useAppData();
   const clients = context?.clients || [];
   const disabled = context.session.imports_enabled === false;
   const [period, setPeriod] = useState('');
-  const [client, setClient] = useState('');
+  const [client, setClient] = useState(intakeClient || '');
   const [kind, setKind] = useState('pr');
   const [file, setFile] = useState(null);
   const [job, setJob] = useState(null);
   const [mapping, setMapping] = useState({});
+  const [approveMapping, setApproveMapping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [lookupId, setLookupId] = useState('');
+  const [lookupId, setLookupId] = useState(intakeId || '');
   const [offset, setOffset] = useState(0);
 
   useEffect(() => {
@@ -89,6 +91,24 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
   const results = resultPage.data;
   const actionRequest = React.useRef(null);
   useEffect(() => () => actionRequest.current?.abort(), []);
+  useEffect(() => {
+    if (!intakeId || !intakeClient || disabled) return;
+    const controller = new AbortController();
+    actionRequest.current = controller;
+    setBusy(true);
+    api.getImport(intakeClient, intakeId, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setBusy(false);
+      if (result.error) return setError(result.error);
+      const loaded = result.data;
+      setJob(loaded);
+      setPeriod(loaded.filing_period || '');
+      if (loaded.status === 'staged' && loaded.kind === 'pr') {
+        setMapping(loaded.mappingValid ? loaded.savedMapping : suggestMapping(loaded.columns));
+      }
+    });
+    return () => controller.abort();
+  }, [disabled, intakeClient, intakeId]);
 
   async function perform(action) {
     setError('');
@@ -123,10 +143,15 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
       return;
     }
     perform(async signal => {
-      if (job.kind === 'pr') {
-        const saved = await api.savePRMapping(job.client_gstin, job.import_id, mapping, signal);
+      if (job.kind === 'pr' && (!context.session.named_firm || approveMapping)) {
+        const saved = await api.savePRMapping(job.client_gstin, job.import_id, mapping, signal,
+          context.session.named_firm ? job.mappingApproval?.revision ?? 0 : undefined);
         if (signal.aborted) return;
         if (saved.error) return setError(saved.error);
+        if (saved.data.revision) {
+          setJob(previous => ({ ...previous, mappingApproval: { ...previous.mappingApproval, revision: saved.data.revision } }));
+          setApproveMapping(false);
+        }
       }
       const response = await api.commitImport(job.client_gstin, job.import_id, mapping, signal, job.kind === 'pr' && period ? period : undefined);
       if (signal.aborted) return;
@@ -143,6 +168,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
       if (response.error) return setError(response.error);
       const loaded = response.data;
       setJob(loaded);
+      setPeriod(loaded.filing_period || '');
       if (loaded.status === 'staged' && loaded.kind === 'pr') {
         setMapping(loaded.mappingValid ? loaded.savedMapping : suggestMapping(loaded.columns));
       }
@@ -188,7 +214,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
         )}
         {job?.status === 'staged' && job.kind === 'pr' && <label className="block">
           Filing period (optional if all invoice dates are in the same month)
-          <input type="month" className={inputClass} value={period} onChange={event => setPeriod(event.target.value)} />
+          <input type="month" className={inputClass} value={period} readOnly={Boolean(job.filing_period)} onChange={event => setPeriod(event.target.value)} />
         </label>}
         {job?.filing_period && <p>Filing period: {job.filing_period}</p>}
         {job?.status === 'awaiting_counterpart' && !job.filing_period &&
@@ -202,7 +228,8 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
               <>
                 {job.kind === 'pr' && (
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {job.mappingValid && <p className="sm:col-span-2">Saved mapping matches this schema. Review it before committing.</p>}
+                    {job.mappingApproval ? <p className="sm:col-span-2">Mapping revision {job.mappingApproval.revision} approved by {job.mappingApproval.approved_by}.</p>
+                      : job.mappingValid && <p className="sm:col-span-2">Saved mapping matches this schema. Review it before committing.</p>}
                     {!job.mappingValid && job.savedMapping && <p className="sm:col-span-2">File headers changed. Review the mapping before committing.</p>}
                     {FIELDS.map(([key, label]) => (
                       <label key={key}>{label}
@@ -214,6 +241,10 @@ export default function PurchaseRegisterUpload({ setCurrentPage }) {
                     ))}
                   </div>
                 )}
+                {job.kind === 'pr' && context.session.can_approve_mappings && <label className="block">
+                  <input type="checkbox" checked={approveMapping} onChange={event => setApproveMapping(event.target.checked)} className="mr-2" />
+                  Approve this mapping for future files with these headers
+                </label>}
                 <button type="button" className={buttonClass} disabled={busy} onClick={commit}>Commit import</button>
               </>
             ) : (

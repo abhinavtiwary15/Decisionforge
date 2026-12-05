@@ -9,6 +9,9 @@ const { demoMode, tagDemoResponses, rejectDemoWrites, unavailable, benchmark } =
 const { createReadCache, demoIdentity, GSTIN, RISK_ORDER } = require('./read-contract.js');
 const { createAccess, forbidden } = require('./access');
 const { registerReviewRoutes } = require('./reviews');
+const { registerCaseRoutes } = require('./cases');
+const { createCaseMailbox } = require('./case-gmail');
+const { clientIntakeOrigin } = require('./client-intake');
 const { MAX_ROWS, sendSnapshot } = require('./export-snapshot');
 const { registerImportRoutes } = require('./import-routes');
 const viewContract = require('./view-contract.json');
@@ -16,8 +19,9 @@ const columns = view => viewContract[view].join(', ');
 const ROOT = path.join(__dirname, '..');
 const ORDER = "CASE risk_label WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 WHEN 'LOW' THEN 4 ELSE 5 END, itc_at_risk DESC, reconciliation_id";
 
-function createApp() {
+function createApp(options = {}) {
   const app = express();
+  const sandbox = options.agentSandbox;
   const routes = express.Router();
   const project = process.env.BIGQUERY_PROJECT_ID || 'decisionforge-501312';
   const dataset = process.env.BIGQUERY_DATASET || 'gst_notices';
@@ -27,6 +31,11 @@ function createApp() {
   const tableName = table => '`' + [project, dataset, table].join('.') + '`';
   const rankedView = tableName('reconciliation_risk_ranked');
   const dataDir = process.env.DECISIONFORGE_DATA_DIR || path.join(ROOT, 'data');
+  const serveWeb = !process.env.VERCEL && process.env.DECISIONFORGE_SERVE_WEB === 'true';
+  const webRoot = path.join(ROOT, 'dist');
+  if (serveWeb && !fs.existsSync(path.join(webRoot, 'index.html'))) {
+    throw new Error('The built frontend is missing. Run npm run build before serving the web app.');
+  }
 
   app.use(tagDemoResponses);
   app.use(cors({ origin: process.env.CORS_ORIGIN || false }));
@@ -42,7 +51,7 @@ function createApp() {
   routes.use(cache.middleware);
   const clearCache = cache.clear;
   let activeDrafts = 0;
-  const ai = createAiService();
+  const ai = sandbox ? { generate: async (record, type, lang) => buildContent(record, type, lang).template } : createAiService();
 
   function readQuery(client, options) {
     return client.query({ maximumBytesBilled: '1073741824', jobTimeoutMs: 15000, ...options });
@@ -56,7 +65,7 @@ function createApp() {
 
   let bigqueryClientInstance = null;
   function getBigQueryClient() {
-    if (demoMode()) return null;
+    if (demoMode() || sandbox) return null;
     if (bigqueryClientInstance) return bigqueryClientInstance;
     if (!process.env.BIGQUERY_CREDENTIALS && process.env.VERCEL) {
       return null;
@@ -203,7 +212,9 @@ function createApp() {
       }
     }
 
-    const localRows = getRegisteredClientsLocal().filter(row => req.auth.clients.includes(row.client_gstin));
+    const localRows = getRegisteredClientsLocal().filter(row =>
+      (!row.tenant || row.tenant === req.auth.tenant) && req.auth.clients.includes(row.client_gstin))
+      .map(({ tenant: _tenant, ...row }) => row);
     const existingGstins = new Set(bqRows.map(c => c.client_gstin));
     const merged = [...bqRows];
     localRows.forEach(l => {
@@ -232,13 +243,16 @@ function createApp() {
     }
   }
 
-  routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, clients: req.auth.clients, imports_enabled:
+  routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, clients: req.auth.clients, named_firm: req.namedFirm,
+    ...(sandbox && { agent_sandbox: true }),
+    can_approve_mappings: req.auth.case_role === 'ca', imports_enabled:
     !process.env.VERCEL && !demoMode() && req.auth.tenant === (process.env.DECISIONFORGE_TENANT || 'local') }));
 
   routes.get('/health', (req, res) => res.json({ status: 'ok', imports_enabled: !process.env.VERCEL && !demoMode() }));
 
   // 1. GET /api/clients  (TTL: 120s — stable summary stats)
   routes.get('/clients', async (req, res) => {
+    if (sandbox) return res.json(fixtures(req, sandbox.clients));
     if (demoMode()) return res.json(fixtures(req, MOCK_CLIENTS));
     let bqClients;
     const bq = getBigQueryClient();
@@ -308,7 +322,7 @@ function createApp() {
     const newEntry = { client_gstin: cleanGstin, client_name: client_name || cleanGstin, createdAt: new Date().toISOString() };
 
     try {
-      await saveRegisteredClient(newEntry);
+      await saveRegisteredClient({ ...newEntry, tenant: req.auth.tenant });
       clearCache('/api/clients');
       return res.json({ success: true, client: newEntry });
     } catch (err) {
@@ -348,12 +362,19 @@ function createApp() {
         b.itc_at_risk - a.itc_at_risk || a.reconciliation_id.localeCompare(b.reconciliation_id));
   }
 
+  const localImportBlocked = res => res.status(409).json({
+    error: 'The latest local import needs review. Open Import exceptions to inspect it.',
+    code: 'LOCAL_IMPORT_BLOCKED',
+  });
+
   routes.get('/exports', async (req, res) => {
     const { type } = req.inputs;
     if (demoMode()) return res.status(403).json({ error: 'Demo exports are disabled.' });
     if (!type) return res.status(400).json({ error: 'An export type is required.' });
     if (req.inputs.source === 'local') {
-      const records = type === 'quality' ? imports.qualitySnapshot(req) : imports.completedRows(req);
+      const local = type === 'quality' ? null : imports.reconciliationSnapshot(req);
+      if (local?.blocked) return localImportBlocked(res);
+      const records = type === 'quality' ? imports.qualitySnapshot(req) : local?.rows;
       if (!records) return forbidden(res);
       const rows = type === 'quality' ? records : filterLocalRows(records, req.inputs);
       return sendSnapshot(res, type, rows, new Date().toISOString(), 'imported_locally');
@@ -396,9 +417,10 @@ function createApp() {
   routes.get('/reconciliation', async (req, res) => {
     const { client_gstin, risk_label, mismatch_type, limit, offset, search, exclude_clean } = req.inputs;
     if (req.inputs.source === 'local') {
-      const records = imports.completedRows(req);
-      if (!records) return forbidden(res);
-      const matching = filterLocalRows(records, req.inputs);
+      const local = imports.reconciliationSnapshot(req);
+      if (!local) return forbidden(res);
+      if (local.blocked) return localImportBlocked(res);
+      const matching = filterLocalRows(local.rows, req.inputs);
       return res.json({ data: matching.slice(offset, offset + limit).map(withExplanation),
         total: matching.length, limit, offset, source: 'imported_locally' });
     }
@@ -434,10 +456,16 @@ function createApp() {
     }
   });
 
-  async function findInvoice(req, reconciliation_id) {
+  async function findInvoice(req, reconciliation_id, { localOnly = false, includeQuality = false, includeArchived = false } = {}) {
     if (demoMode()) return fixtures(req, MOCK_RECONCILIATION).find(row => row.reconciliation_id === reconciliation_id);
-    const local = imports.completedRows(req)?.find(row => row.reconciliation_id === reconciliation_id && row.risk_label);
+    const local = imports.completedRows(req)?.find(row => row.reconciliation_id === reconciliation_id &&
+      (row.risk_label || (includeQuality && row.flag_type === 'UNKNOWN_AMOUNT')));
     if (local) return local;
+    if (includeArchived) {
+      const archived = app.locals.caseOutreach.archivedEvidence(req, reconciliation_id);
+      if (archived) return archived;
+    }
+    if (localOnly) return null;
     const bq = getBigQueryClient();
     if (!bq) throw new Error('BigQuery is not configured.');
     const [rows] = await readQuery(bq, {
@@ -445,13 +473,37 @@ function createApp() {
       params: paramsFor(req, { reconciliation_id }),
     });
     if (rows.length > 1) throw new Error('Reconciliation ID is not unique.');
-    return rows.length && req.auth.clients.includes(rows[0].client_gstin) ? formatBqRow(rows[0]) : null;
+    if (rows.length) return req.auth.clients.includes(rows[0].client_gstin) ? formatBqRow(rows[0]) : null;
+    if (!includeQuality) return null;
+    const [quality] = await readQuery(bq, {
+      query: `SELECT ${columns('reconciliation_risk_ranked')}, flag_type FROM ${tableName('reconciliation_matches')}
+        WHERE reconciliation_id = @reconciliation_id AND ${scope} AND flag_type = 'UNKNOWN_AMOUNT' LIMIT 2`,
+      params: paramsFor(req, { reconciliation_id }),
+    });
+    if (quality.length > 1) throw new Error('Reconciliation ID is not unique.');
+    return quality.length && req.auth.clients.includes(quality[0].client_gstin) ? formatBqRow(quality[0]) : null;
+  }
+
+  async function hasStatement(req, invoice, period) {
+    if (!period || !req.auth.clients.includes(invoice.client_gstin)) return false;
+    if (invoice.data_source === 'imported_locally') return invoice.local_filing_period === period && Boolean(invoice.statement_import_id);
+    const bq = getBigQueryClient();
+    if (!bq) throw new Error('BigQuery is not configured.');
+    const [rows] = await readQuery(bq, {
+      query: `SELECT 1 FROM ${tableName('gstr2b_raw')}
+        WHERE UPPER(TRIM(recipient_gstin)) = @client AND filing_period = @period LIMIT 1`,
+      params: { client: invoice.client_gstin, period },
+    });
+    return rows.length > 0;
   }
 
   routes.get('/reconciliation/detail', async (req, res) => {
     try {
-      const row = await findInvoice(req, req.inputs.reconciliation_id);
+      const row = await findInvoice(req, req.inputs.reconciliation_id, {
+        includeQuality: !process.env.VERCEL, includeArchived: true,
+      });
       if (!row) return res.status(404).json({ error: 'Reconciliation record not found.' });
+      if (row.flag_type === 'UNKNOWN_AMOUNT' || row.case_evidence_archived) return res.json(row);
       return res.json(withExplanation(row));
     } catch (err) {
       console.warn('[reconciliation/detail] Record lookup failed.');
@@ -487,7 +539,9 @@ function createApp() {
   });
 
   routes.get('/data-quality', async (req, res) => {
-    const localFlags = imports.qualityFlags(req);
+    const localFlags = (imports.qualitySnapshot(req) ?? []).map(row => ({
+      ...row, validation_error: row.validation_error || row.explanation,
+    }));
     const bq = getBigQueryClient();
     if (bq) {
       try {
@@ -697,15 +751,71 @@ function createApp() {
   });
 
   registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
+  const mailbox = options.caseMailbox ?? (process.env.VERCEL || demoMode() ? null : createCaseMailbox());
+  const tenant = process.env.DECISIONFORGE_TENANT || 'local';
+  const origin = clientIntakeOrigin();
+  const publicIntake = express.Router();
   const imports = registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
-    process.env.DECISIONFORGE_TENANT || 'local');
+    tenant, origin, (...scope) => app.locals.caseOutreach.queueLocalEvidence(...scope));
+  app.locals.caseOutreach = registerCaseRoutes(routes, {
+    findInvoice, localRows: req => imports.completedRows(req), hasStatement,
+    periodInputs: (req, keys, details) => imports.periodInputs(req, keys, details),
+    intake: { imports, origin, tenant, publicIntake },
+    dataDir, demoMode, mailbox, now: options.caseNow, chooseCaseTool: options.chooseCaseTool, fixturePlanner: Boolean(sandbox),
+  });
+
+  if (sandbox) {
+    routes.get('/agent-sandbox', (_req, res) => res.json(sandbox.state()));
+    routes.post('/agent-sandbox/:action', async (req, res) => {
+      if (req.auth.case_role !== 'ca') return forbidden(res);
+      try {
+        await sandbox.act(req.params.action);
+        return res.json(sandbox.state());
+      } catch (error) {
+        return res.status(422).json({ error: error.message });
+      }
+    });
+  }
+
+  let localProbe;
+  routes.get('/local-ready', async (req, res) => {
+    if (process.env.VERCEL || demoMode() || !req.auth.user_id || req.auth.tenant !== tenant) {
+      return res.status(403).json({ error: 'Local readiness is available to named users of the local firm.' });
+    }
+    if (!localProbe || localProbe.expires <= Date.now()) {
+      localProbe = {
+        expires: Date.now() + 30000,
+        result: Promise.resolve().then(async () => {
+          app.locals.caseOutreach.checkStorage();
+          await imports.checkLocalPipeline();
+          return { status: 'ready', sqlite: 'ready', import_worker: 'ready' };
+        }).catch(() => ({ status: 'unready', code: 'LOCAL_PIPELINE_UNAVAILABLE' })),
+      };
+    }
+    const result = await localProbe.result;
+    return res.status(result.status === 'ready' ? 200 : 503).json({
+      ...result, web_served: serveWeb, gemini_configured: geminiConfigured(), mailbox_configured: Boolean(mailbox),
+    });
+  });
 
   routes.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     const status = [400, 413, 415].includes(error.status) ? error.status : 500;
     return res.status(status).json({ error: status === 500 ? 'Internal server error.' : 'Invalid request body.' });
   });
+  app.use('/api/client-intake', publicIntake);
   app.use('/api', routes, (req, res) => res.status(404).json({ error: 'API route not found.' }));
+  if (serveWeb) {
+    app.use(express.static(webRoot, {
+      redirect: false, dotfiles: 'deny',
+      setHeaders(res, filename) {
+        res.set('X-Content-Type-Options', 'nosniff');
+        res.set('Referrer-Policy', 'no-referrer');
+        const bundled = path.dirname(filename) === path.join(webRoot, 'assets');
+        res.set('Cache-Control', bundled ? 'public, max-age=31536000, immutable' : 'no-cache');
+      },
+    }));
+  }
   app.use(routes);
   return app;
 }

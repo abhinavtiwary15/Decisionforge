@@ -7,20 +7,24 @@ const WINDOW = 60_000;
 function createAccess(config = process.env.ACCESS_USERS_JSON) {
   const users = new Map();
   const owners = new Map();
+  const namedFirms = new Set();
   if (config) {
     try {
       const entries = JSON.parse(config);
       if (!Array.isArray(entries) || entries.length > 1000) throw new Error();
-      for (const { token_sha256, tenant, clients, admin } of entries) {
+      for (const { token_sha256, tenant, clients, admin, user_id, case_role = 'associate' } of entries) {
         if (!/^[a-f0-9]{64}$/.test(token_sha256) || users.has(token_sha256) ||
             typeof tenant !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(tenant) ||
+            (user_id !== undefined && (typeof user_id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(user_id))) ||
+            !['associate', 'ca'].includes(case_role) || (case_role === 'ca' && !user_id) ||
             !Array.isArray(clients) || !clients.length || clients.length > 1000 ||
             clients.some(client => typeof client !== 'string' || !GSTIN.test(client))) throw new Error();
         for (const client of clients) {
           if (owners.has(client) && owners.get(client) !== tenant) throw new Error();
           owners.set(client, tenant);
         }
-        users.set(token_sha256, { tenant, clients: [...new Set(clients)].sort(), admin: admin === true });
+        users.set(token_sha256, { tenant, clients: [...new Set(clients)].sort(), admin: admin === true, user_id, case_role });
+        if (user_id) namedFirms.add(tenant);
       }
     } catch {
       throw new Error('Invalid ACCESS_USERS_JSON configuration.');
@@ -60,6 +64,15 @@ function createAccess(config = process.env.ACCESS_USERS_JSON) {
     if (limited('token:' + key, 240, res, now)) return;
     if (route === '/cache-stats' && !user.admin) return forbidden(res);
     req.auth = user;
+    req.namedFirm = namedFirms.has(user.tenant);
+    req.caseMembers = client => {
+      if (!user.clients.includes(client)) return [];
+      const members = [...users.values()].filter(member =>
+        member.tenant === user.tenant && member.user_id && member.clients.includes(client));
+      return [...new Map(members.map(member => [member.user_id,
+        { user_id: member.user_id, role: member.case_role }])).values()]
+        .sort((left, right) => left.user_id.localeCompare(right.user_id));
+    };
     next();
   };
 }

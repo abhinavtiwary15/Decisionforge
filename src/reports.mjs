@@ -44,9 +44,10 @@ export function reportSections(type, data) {
   }
 }
 
-export function createReportPdf(PDFDocument, font, { type, client, profile, data, snapshot }) {
+export function createSectionPdf(PDFDocument, font, { title, cover, sections, footer, flowRecords = false,
+  emptyText = 'No records in this scope.' }) {
   const doc = new PDFDocument({ size: 'A4', margin: 40, autoFirstPage: false, font,
-    info: { Title: reportTitles[type] } });
+    bufferPages: Boolean(footer), info: { Title: title } });
   doc.addPage();
   doc.fillColor('#1B1811');
   function write(text) {
@@ -56,32 +57,57 @@ export function createReportPdf(PDFDocument, font, { type, client, profile, data
     if (devanagari) doc.endMarkedContent();
   }
   doc.fontSize(20).text('DecisionForge');
-  doc.fontSize(14).text(reportTitles[type]);
-  doc.fontSize(9).text(`Client scope: ${client || 'All authorized clients'}`);
-  if (snapshot) doc.text(`Source: ${snapshot.source === 'imported_locally' ? 'Imported locally' : 'BigQuery'} | Snapshot: ${snapshot.snapshot_at} | Total: ${snapshot.total}`);
-  if (profile?.name?.trim()) {
-    write(`Prepared by: ${profile.name.trim()}`);
-    if (profile.firm?.trim()) write(profile.firm.trim());
-    if (profile.license?.trim()) write(profile.license.trim());
-  }
+  doc.fontSize(14).text(title);
+  doc.fontSize(9);
+  cover.forEach(write);
   doc.moveDown();
-  for (const [title, records] of reportSections(type, data)) {
+  for (const [heading, records] of sections) {
     if (doc.y > 735) doc.addPage();
-    doc.fontSize(13).text(title);
+    doc.fontSize(13).text(heading);
     doc.moveDown(0.4);
     doc.fontSize(9);
-    if (!records.length) doc.text(type === 'quality' ? 'No data quality defects in this scope.' : 'No records in this scope.');
+    if (!records.length) doc.text(emptyText);
     for (const lines of records) {
-      if (doc.y + lines.reduce((total, line) => total + doc.heightOfString(line), 0) > 790) doc.addPage();
-      lines.forEach(write);
+      if (flowRecords) {
+        for (const line of lines) {
+          if (doc.y + doc.heightOfString(line) > 790) {
+            doc.addPage().fontSize(12).text(heading + ' (continued)');
+            doc.moveDown(0.4).fontSize(9);
+          }
+          write(line);
+        }
+      } else {
+        if (doc.y + lines.reduce((total, line) => total + doc.heightOfString(line), 0) > 790) doc.addPage();
+        lines.forEach(write);
+      }
       doc.moveDown(0.5);
     }
     doc.moveDown();
   }
+  if (footer) {
+    const { start, count } = doc.bufferedPageRange();
+    for (let index = start; index < start + count; index++) {
+      doc.switchToPage(index);
+      doc.fontSize(8).fillColor('#514F47').text(`${footer} | Page ${index + 1} of ${count}`,
+        40, doc.page.height - 30, { lineBreak: false });
+    }
+  }
   return doc;
 }
 
-export async function renderReport(options, signal) {
+export function createReportPdf(PDFDocument, font, { type, client, profile, data, snapshot }) {
+  const cover = [`Client scope: ${client || 'All authorized clients'}`];
+  if (snapshot) cover.push(`Source: ${snapshot.source === 'imported_locally' ? 'Imported locally' : 'BigQuery'} | Snapshot: ${snapshot.snapshot_at} | Total: ${snapshot.total}`);
+  if (profile?.name?.trim()) {
+    cover.push(`Prepared by: ${profile.name.trim()}`);
+    if (profile.firm?.trim()) cover.push(profile.firm.trim());
+    if (profile.license?.trim()) cover.push(profile.license.trim());
+  }
+  return createSectionPdf(PDFDocument, font, { title: reportTitles[type], cover, sections: reportSections(type, data),
+    emptyText: type === 'quality' ? 'No data quality defects in this scope.' : undefined });
+}
+
+export async function renderPdf(createDocument, options, signal) {
   const [{ default: PDFDocument }, response] = await Promise.all([
     import('pdfkit'),
     fetch('/fonts/NotoSansDevanagari.ttf', { signal }),
@@ -89,7 +115,7 @@ export async function renderReport(options, signal) {
   if (!response.ok) throw new Error('The report font could not be loaded.');
   const font = await response.arrayBuffer();
   signal?.throwIfAborted();
-  const doc = createReportPdf(PDFDocument, font, options);
+  const doc = createDocument(PDFDocument, font, options);
   return new Promise((resolve, reject) => {
     const chunks = [];
     doc.on('data', chunk => chunks.push(chunk));
@@ -97,4 +123,8 @@ export async function renderReport(options, signal) {
     doc.on('end', () => resolve(new Blob(chunks, { type: 'application/pdf' })));
     doc.end();
   });
+}
+
+export function renderReport(options, signal) {
+  return renderPdf(createReportPdf, options, signal);
 }

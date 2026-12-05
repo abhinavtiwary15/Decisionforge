@@ -42,10 +42,10 @@ async function apiFetch(url, signal, options = {}) {
   try {
     const requestToken = accessToken;
     const headers = { ...options.headers };
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    if (accessToken && !headers.Authorization) headers.Authorization = `Bearer ${accessToken}`;
     const res = await fetch(url, { ...options, headers, signal, cache: 'no-store' });
     const body = await res.json().catch(() => null);
-    if (res.status === 401 && requestToken === accessToken && !signal?.aborted) window.dispatchEvent(new Event('decisionforge:unauthorized'));
+    if (res.status === 401 && !options.headers?.Authorization && requestToken === accessToken && !signal?.aborted) window.dispatchEvent(new Event('decisionforge:unauthorized'));
     if (!res.ok) return { data: null, error: body?.error || `API ${res.status}`, status: res.status, code: body?.code, retryAfter: Number(res.headers.get('Retry-After')) };
     const source = body?.source === 'demo' ? 'demo' : null;
     const data = source && Array.isArray(body.data) && !Object.hasOwn(body, 'total') ? body.data : body;
@@ -67,8 +67,14 @@ function apiPost(url, body, isFormData = false, signal) {
 const clientQuery = client => client ? `?client_gstin=${encodeURIComponent(client)}` : '';
 
 export const api = {
+  getClientIntake: (token, signal) => apiFetch('/api/client-intake', signal, { headers: { Authorization: 'Intake ' + token } }),
+  receiveClientIntake: (token, kind, body, signal) => apiFetch('/api/client-intake/' + kind, signal, {
+    method: 'POST', body, headers: { Authorization: 'Intake ' + token },
+  }),
   getHealth: signal => apiFetch('/api/health', signal),
   getSession: signal => apiFetch('/api/session', signal),
+  getAgentSandbox: signal => apiFetch('/api/agent-sandbox', signal),
+  runAgentSandbox: (action, signal) => apiPost('/api/agent-sandbox/' + encodeURIComponent(action), {}, false, signal),
   getClients: signal => apiFetch('/api/clients', signal),
 
   getReconciliation: (params = {}, signal) => {
@@ -93,6 +99,31 @@ export const api = {
   getReconciliationDetail: (reconciliationId, signal) =>
     apiFetch(`/api/reconciliation/detail?reconciliation_id=${encodeURIComponent(reconciliationId)}`, signal),
 
+  getInvoiceCase: (id, signal) => apiFetch(`/api/cases?reconciliation_id=${encodeURIComponent(id)}`, signal),
+  openInvoiceCase: (id, signal) => apiPost('/api/cases', { reconciliation_id: id }, false, signal),
+  refreshCaseEvidence: (id, version, signal) =>
+    apiPost(`/api/cases/${encodeURIComponent(id)}/evidence`, { expected_version: version }, false, signal),
+  signOffCase: (id, version, signal) =>
+    apiPost(`/api/cases/${encodeURIComponent(id)}/sign-off`, { expected_version: version }, false, signal),
+  investigateCase: (id, signal) => apiPost(`/api/cases/${encodeURIComponent(id)}/investigate`, {}, false, signal),
+  updateCaseMemory: (id, record, signal) => apiPost(`/api/cases/${encodeURIComponent(id)}/memory`, record, false, signal),
+  getClosePeriods: (offset, signal) => apiFetch(`/api/close-periods?offset=${offset}`, signal),
+  getImportExceptions: (offset, signal) => apiFetch(`/api/import-exceptions?offset=${offset}`, signal),
+  getCloseMembers: (client, signal) => apiFetch(`/api/close-members/${encodeURIComponent(client)}`, signal),
+  getIntakeRequests: (id, signal) => apiFetch(`/api/close-periods/${encodeURIComponent(id)}/intake-requests`, signal),
+  createIntakeRequest: (id, kinds, signal) => apiPost(`/api/close-periods/${encodeURIComponent(id)}/intake-requests`, { kinds }, false, signal),
+  revokeIntakeRequest: (id, request, signal) =>
+    apiPost(`/api/close-periods/${encodeURIComponent(id)}/intake-requests/${encodeURIComponent(request)}/revoke`, {}, false, signal),
+  saveClosePeriod: (record, signal) => apiPost('/api/close-periods', record, false, signal),
+  getClosePack: (id, signal) => apiFetch(`/api/close-periods/${encodeURIComponent(id)}/pack`, signal),
+  signClosePack: (id, record, signal) => apiPost(`/api/close-periods/${encodeURIComponent(id)}/pack/sign`, record, false, signal),
+  getSignedClosePack: (id, version, signal) => apiFetch(`/api/close-periods/${encodeURIComponent(id)}/pack/${version}`, signal),
+  handoffCase: (id, record, signal) => apiPost(`/api/cases/${encodeURIComponent(id)}/handoff`, record, false, signal),
+  approveCaseOutreach: (id, approval, signal) =>
+    apiPost(`/api/cases/${encodeURIComponent(id)}/outreach`, approval, false, signal),
+  withdrawCaseOutreach: (id, signal) =>
+    apiPost(`/api/cases/${encodeURIComponent(id)}/outreach/withdraw`, {}, false, signal),
+
   getDataQuality: async (client, signal) => {
     const result = await apiFetch('/api/data-quality' + clientQuery(client), signal);
     return result.data?.coverage === 'local_only'
@@ -108,8 +139,8 @@ export const api = {
   stageImport: (kind, clientGstin, form, signal) =>
     apiPost(`/api/${kind === 'gstr2b' ? 'gstr2b' : 'purchase-register'}/upload?client_gstin=${encodeURIComponent(clientGstin)}`, form, true, signal),
 
-  savePRMapping: (client_gstin, import_id, mapping, signal) =>
-    apiPost('/api/purchase-register/save-mapping', { client_gstin, import_id, mapping }, false, signal),
+  savePRMapping: (client_gstin, import_id, mapping, signal, expected_revision) =>
+    apiPost('/api/purchase-register/save-mapping', { client_gstin, import_id, mapping, expected_revision }, false, signal),
 
   commitImport: (client_gstin, import_id, mapping, signal, filing_period) =>
     apiPost('/api/purchase-register/ingest', { client_gstin, import_id, mapping, filing_period }, false, signal),

@@ -4,6 +4,15 @@ import { api, safeStr, safeFloat, safeInt } from '../api';
 import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 import { SkeletonPage } from '../components/Skeleton';
+import { pageHash } from '../routes.mjs';
+
+function QualityInvoice({ flag }) {
+  const { session } = useAppData();
+  const label = safeStr(flag.invoice_number) || 'Statement';
+  return session?.imports_enabled && flag.flag_type === 'UNKNOWN_AMOUNT' && /^[a-f0-9]{64}$/.test(flag.reconciliation_id || '')
+    ? <a className="underline" href={pageHash('invoice', flag.reconciliation_id)}>{label}</a>
+    : label;
+}
 
 export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }) {
   const contextData = useAppData();
@@ -66,7 +75,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
       <h2 className="section-header">Local import data quality</h2>
       <p>BigQuery data quality is unavailable.</p>
       <ul>{dataQualityFlags.map(flag => <li key={flag.reconciliation_id}>
-        {flag.client_gstin} · {flag.invoice_number || 'Statement'} · {flag.flag_type} · {flag.validation_error}
+        {flag.client_gstin} · <QualityInvoice flag={flag} /> · {flag.flag_type} · {flag.validation_error}
       </li>)}</ul>
     </section>}
   </div>;
@@ -167,22 +176,19 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
 
       {/* Needs Attention Panel */}
       <div className="bg-paper border border-vermillion border-opacity-30">
-        <div
-          onClick={() => setDqExpanded(!dqExpanded)}
-          className="p-4 flex justify-between items-center cursor-pointer select-none transition-colors"
-          onMouseEnter={e => e.currentTarget.style.backgroundColor = 'rgba(166,58,46,0.05)'}
-          onMouseLeave={e => e.currentTarget.style.backgroundColor = ''}
-        >
+        <div className="p-4 flex justify-between items-center">
           <div className="flex items-center gap-3">
             <span className="material-symbols-outlined text-vermillion">report_problem</span>
             <div>
               <h2 className="section-header">Data Quality Flags: Action Required</h2>
               <p className="text-[11px] text-ink-60 font-sans">
                 {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} data quality flags in the selected scope.`}
+                {quality.coverage === 'local_only' && ' Local imports only. BigQuery data quality is unavailable.'}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <button type="button" aria-expanded={dqExpanded}
+            className="flex items-center gap-2 px-2 py-1 hover:bg-ink-5" onClick={() => setDqExpanded(value => !value)}>
             <span className="font-mono text-xs text-vermillion font-bold uppercase">
               {dqExpanded ? 'Collapse' : 'Expand List'}
             </span>
@@ -190,7 +196,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
               className="material-symbols-outlined text-vermillion text-sm transition-transform duration-200"
               style={{ transform: dqExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }}
             >keyboard_arrow_down</span>
-          </div>
+          </button>
         </div>
 
         {dqExpanded && (
@@ -215,7 +221,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
                 <tbody className="divide-y divide-ink divide-opacity-10 font-mono text-[11px] tabular-nums">
                   {(Array.isArray(displayedFlags) ? displayedFlags : []).map((flag) => (
                     <tr key={flag.reconciliation_id || flag.invoice_id} className="row-hover" style={{ color: '#1B1811' }}>
-                      <td className="p-3 font-semibold">{safeStr(flag.invoice_number)}</td>
+                      <td className="p-3 font-semibold"><QualityInvoice flag={flag} /></td>
                       <td className="p-3">{safeStr(flag.client_gstin) || 'N/A'}</td>
                       <td className="p-3 text-vermillion font-bold">{safeStr(flag.vendor_gstin)}</td>
                       <td className="p-3">{safeStr(flag.invoice_date)}</td>

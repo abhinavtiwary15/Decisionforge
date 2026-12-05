@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { pageHash, parseRoute } from './routes.mjs';
 import { useAppData } from './AppDataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -12,9 +12,18 @@ import MismatchDetection from './pages/MismatchDetection';
 import VendorManagement from './pages/VendorManagement';
 import ReportsAnalytics from './pages/ReportsAnalytics';
 import PurchaseRegisterUpload from './pages/PurchaseRegisterUpload';
+import FirmCloseBoard from './pages/FirmCloseBoard';
+import ImportExceptions from './pages/ImportExceptions';
+import AgentSandbox from './components/AgentSandbox';
 
 export default function App({ signOut }) {
-  const { source, sourceError } = useAppData();
+  const { source, sourceError, session } = useAppData();
+  const [sandbox, setSandbox] = useState(null);
+  const [sandboxRevision, setSandboxRevision] = useState(0);
+  const updateSandbox = useCallback((next, refresh) => {
+    setSandbox(next);
+    if (refresh) setSandboxRevision(value => value + 1);
+  }, []);
   const [route, setRoute] = useState(() => parseRoute(window.location.hash));
   const currentPage = route.page;
   const selectedInvoice = useRef(null);
@@ -41,6 +50,10 @@ export default function App({ signOut }) {
     switch (currentPage) {
       case 'dashboard':
         return <DashboardOverview setCurrentPage={handleNavChange} setSelectedInvoice={setSelectedInvoice} />;
+      case 'close':
+        return <FirmCloseBoard />;
+      case 'quarantine':
+        return <ImportExceptions />;
       case 'risk':
         return <RiskAnalysis setCurrentPage={handleNavChange} setSelectedInvoice={setSelectedInvoice} />;
       case 'ledger':
@@ -50,11 +63,13 @@ export default function App({ signOut }) {
       case 'vendor':
         return <VendorManagement />;
       case 'invoice':
-        return <InvoiceDetail reconciliationId={route.id} setCurrentPage={handleNavChange} defaultDraftType={defaultDraftType} onDraftTypeConsumed={() => setDefaultDraftType(null)} />;
+        return <InvoiceDetail reconciliationId={route.id} setCurrentPage={handleNavChange} defaultDraftType={defaultDraftType}
+          onDraftTypeConsumed={() => setDefaultDraftType(null)} sandbox={sandbox} />;
       case 'reports':
         return <ReportsAnalytics />;
       case 'upload':
-        return <PurchaseRegisterUpload setCurrentPage={handleNavChange} />;
+        return <PurchaseRegisterUpload key={route.intakeId || 'upload'} setCurrentPage={handleNavChange}
+          intakeClient={route.intakeClient} intakeId={route.intakeId} />;
       default:
         return <DashboardOverview setCurrentPage={handleNavChange} setSelectedInvoice={setSelectedInvoice} />;
     }
@@ -105,6 +120,7 @@ export default function App({ signOut }) {
       />
 
       <main className="flex-1 p-4 md:p-8 md:ml-64 min-h-screen w-full max-w-full overflow-x-hidden">
+        {session.agent_sandbox && <AgentSandbox state={sandbox} onState={updateSandbox} />}
         {source === 'demo' && (
           <p role="status" className="mb-4 border border-brass bg-paper p-3 font-bold">DEMO DATA · Exports are disabled.</p>
         )}
@@ -113,7 +129,7 @@ export default function App({ signOut }) {
         )}
         {/* Per-page error boundary: each page gets its own boundary so a
             crash in one page doesn't take down the sidebar or other pages. */}
-        <ErrorBoundary key={route.id || currentPage}>
+        <ErrorBoundary key={(route.id || currentPage) + ':' + sandboxRevision}>
           {renderPage()}
         </ErrorBoundary>
       </main>

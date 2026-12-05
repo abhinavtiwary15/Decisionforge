@@ -3,6 +3,7 @@ import { useAppData } from '../AppDataContext';
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard Overview',        icon: 'dashboard' },
+  { id: 'close',     label: 'Firm Close Board',           icon: 'assignment' },
   { id: 'risk',      label: 'Risk Analysis',             icon: 'warning' },
   { id: 'ledger',    label: 'GST Reconciliation Ledger', icon: 'account_balance' },
   { id: 'mismatch',  label: 'Mismatch Review',           icon: 'rule' },
