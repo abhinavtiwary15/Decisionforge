@@ -44,6 +44,7 @@ function readOutreach(db, id) {
 function cancelPending(db, id, now, reason) {
   db.prepare(`UPDATE case_outbox SET state = 'canceled', finished_at = ?, reason = ?
     WHERE case_id = ? AND state = 'queued'`).run(now, reason, id);
+  db.prepare('UPDATE case_outreach SET next_poll_at = NULL WHERE case_id = ?').run(id);
 }
 
 function saveApproval(db, id, approval, actor, now) {
@@ -67,9 +68,14 @@ function createOutreachWorker({ store, transaction, mailbox, now, checkEvidence,
           WHERE case_id = ? AND reply_id IS NULL`).run(reply, now(), row.case_id);
         cancelPending(db, row.case_id, now(), 'reply_received');
       } else {
-        db.prepare(`UPDATE case_outreach SET next_poll_at = ?, escalated_at =
-          CASE WHEN escalation_at <= ? THEN COALESCE(escalated_at, ?) ELSE escalated_at END
-          WHERE case_id = ? AND reply_id IS NULL`).run(now() + 30_000, now(), now(), row.case_id);
+        const at = now();
+        db.prepare(`UPDATE case_outreach SET
+          escalated_at = CASE WHEN escalation_at <= ? THEN COALESCE(escalated_at, ?) ELSE escalated_at END,
+          next_poll_at = CASE
+            WHEN withdrawn_at IS NOT NULL OR reply_id IS NOT NULL OR escalated_at IS NOT NULL OR escalation_at <= ? THEN NULL
+            ELSE ?
+          END
+          WHERE case_id = ? AND reply_id IS NULL`).run(at, at, at, at + 30_000, row.case_id);
       }
     });
     return reply;
@@ -145,13 +151,20 @@ function createOutreachWorker({ store, transaction, mailbox, now, checkEvidence,
             WHERE id = ? AND state = 'queued'`).run(now(), job.id);
         }
       }
+      const hasSignoffs = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'case_signoffs'").get());
+      const closedFilter = hasSignoffs
+        ? 'AND NOT EXISTS (SELECT 1 FROM case_signoffs s WHERE s.case_id = o.case_id AND s.evidence_version >= o.evidence_version)'
+        : '';
       const poll = db.prepare(`SELECT o.case_id, o.recipient, c.tenant, m.thread_id AS first_thread
         FROM case_outreach o JOIN cases c ON c.id = o.case_id JOIN case_outbox m USING (case_id)
-        WHERE m.kind = 'first' AND m.state = 'sent' AND o.next_poll_at <= ? AND o.reply_id IS NULL
+        WHERE m.kind = 'first' AND m.state = 'sent' AND o.next_poll_at <= ?
+          AND o.reply_id IS NULL AND o.withdrawn_at IS NULL AND o.escalated_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM case_evidence e WHERE e.case_id = o.case_id AND e.version > o.evidence_version)
+          ${closedFilter}
         ORDER BY o.next_poll_at LIMIT 1`).get(now());
       if (poll && mailbox.allows(poll.tenant, poll.recipient)) {
         try { await checkReplies(poll); } catch {
-          db.prepare('UPDATE case_outreach SET next_poll_at = ? WHERE case_id = ?').run(now() + 60_000, poll.case_id);
+          db.prepare('UPDATE case_outreach SET next_poll_at = ? WHERE case_id = ? AND reply_id IS NULL AND withdrawn_at IS NULL AND escalated_at IS NULL').run(now() + 60_000, poll.case_id);
         }
       }
     } finally {

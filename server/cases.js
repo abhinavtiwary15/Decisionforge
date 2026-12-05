@@ -349,6 +349,7 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
         connection.prepare(`INSERT INTO case_signoffs (case_id, evidence_version, actor_user_id, signed_at)
           VALUES (?, ?, ?, ?) ON CONFLICT (case_id, evidence_version) DO NOTHING`)
           .run(row.id, expected, req.auth.user_id, new Date().toISOString());
+        connection.prepare('UPDATE case_outreach SET next_poll_at = NULL WHERE case_id = ?').run(row.id);
       }
       return responseBody(req, readCase(connection, req, row.id));
     });
@@ -407,7 +408,7 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
     if (!row) return missing(res);
     if (req.auth.case_role !== 'ca') return res.status(403).json({ error: 'Withdrawing outreach requires a CA.' });
     const result = transaction(connection => {
-      const withdrawn = connection.prepare('UPDATE case_outreach SET withdrawn_at = ? WHERE case_id = ? AND withdrawn_at IS NULL')
+      const withdrawn = connection.prepare('UPDATE case_outreach SET withdrawn_at = ?, next_poll_at = NULL WHERE case_id = ? AND withdrawn_at IS NULL')
         .run(now(), row.id);
       if (withdrawn.changes) recordCaseEvent(connection, row.id, 'outreach_withdrawn', req.auth.user_id);
       cancelPending(connection, row.id, now(), 'approval_withdrawn');

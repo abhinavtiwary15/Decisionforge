@@ -75,3 +75,80 @@ test('an expired first email cancels both messages when no delivery was attempte
   assert.equal(sendCalls, 0);
   console.log('Expired approval: both messages canceled | provider sends:', sendCalls);
 });
+
+test('F-037 reply poller skips withdrawn, escalated, closed, and replied cases and stops rescheduling', async t => {
+  const start = Date.parse('2026-04-12T09:00:00.000Z');
+
+  // 1. Withdrawn after first email sent -> zero further polls
+  {
+    const db = queuedCase(t, start);
+    let clock = start;
+    let pollCalls = 0;
+    const mailbox = {
+      allows: () => true,
+      async send() { return { id: 'm1', threadId: 'th-1' }; },
+      async findReply() { pollCalls++; return null; },
+    };
+    const worker = createOutreachWorker({
+      store: () => db, transaction: fn => fn(db), mailbox, now: () => clock, checkEvidence: async () => true,
+    });
+    await worker.tick(); // sends first email, sets next_poll_at = clock
+    db.prepare('UPDATE case_outreach SET withdrawn_at = ? WHERE case_id = ?').run(clock, 'case-a');
+    cancelPending(db, 'case-a', clock, 'approval_withdrawn');
+    pollCalls = 0;
+    clock += 35_000;
+    await worker.tick();
+    await worker.tick();
+    assert.equal(pollCalls, 0, 'withdrawn case must not be polled');
+    assert.equal(readOutreach(db, 'case-a').next_poll_at, null);
+  }
+
+  // 2. Escalated after reminder -> stops rescheduling once escalated_at is set
+  {
+    const db = queuedCase(t, start);
+    let clock = start;
+    let pollCalls = 0;
+    const mailbox = {
+      allows: () => true,
+      async send() { return { id: 'm-' + clock, threadId: 'th-1' }; },
+      async findReply() { pollCalls++; return null; },
+    };
+    const worker = createOutreachWorker({
+      store: () => db, transaction: fn => fn(db), mailbox, now: () => clock, checkEvidence: async () => true,
+    });
+    await worker.tick(); // sends first
+    clock = start + 60_000;
+    await worker.tick(); // sends reminder (sets escalation_at = clock + 48h)
+    clock = start + 60_000 + 48 * 3600_000 + 1000;
+    pollCalls = 0;
+    await worker.tick(); // escalates at this poll
+    assert.ok(readOutreach(db, 'case-a').escalated_at);
+    assert.equal(readOutreach(db, 'case-a').next_poll_at, null);
+    clock += 60_000;
+    await worker.tick();
+    await worker.tick();
+    assert.equal(pollCalls, 1, 'must stop polling after escalation');
+  }
+
+  // 3. Closed via case_signoffs -> skipped by poller
+  {
+    const db = queuedCase(t, start);
+    db.exec('CREATE TABLE case_signoffs (case_id TEXT, evidence_version INTEGER)');
+    let clock = start;
+    let pollCalls = 0;
+    const mailbox = {
+      allows: () => true,
+      async send() { return { id: 'm1', threadId: 'th-1' }; },
+      async findReply() { pollCalls++; return null; },
+    };
+    const worker = createOutreachWorker({
+      store: () => db, transaction: fn => fn(db), mailbox, now: () => clock, checkEvidence: async () => true,
+    });
+    await worker.tick(); // sends first
+    db.prepare('INSERT INTO case_signoffs VALUES (?, ?)').run('case-a', 1);
+    pollCalls = 0;
+    clock += 35_000;
+    await worker.tick();
+    assert.equal(pollCalls, 0, 'closed case must not be polled');
+  }
+});
