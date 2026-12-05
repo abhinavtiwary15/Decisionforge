@@ -836,6 +836,8 @@ function createApp(options = {}) {
       },
     }));
   }
+  app.use((req, res, next) => (req.path.toLowerCase().replace(/\/$/, '') === '/reconciliation'
+    ? routes(req, res, next) : next()));
   app.use((req, res) => {
     const dotfile = /(?:^|\/)\./.test(req.path);
     const missingAsset = /\.[a-z0-9]{1,8}$/i.test(req.path);
