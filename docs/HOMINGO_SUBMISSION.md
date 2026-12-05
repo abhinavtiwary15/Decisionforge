@@ -11,7 +11,7 @@
 ## Verification status and limitations
 
 - **Interactive demo (`npm run demo:agent` / `npm run test:demo`):** Uses the real local import, reconciliation, case, and close-pack APIs, while the planner and mailbox are **scripted/simulated** fixtures.
-- **Gemini live status:** Unverified after the `v1beta` endpoint/auth fix (`scripts/check-providers.cjs` returned `{"gemini_tool_call":"failed","gmail_sender_identity":"unconfigured","gemini_detail":{"code":"provider_http","http_status":401,"provider_reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}}` against `.env.local`). A standard AI Studio `AIza...` API key is required for live Gemini tool calls; otherwise investigations use deterministic rule-based fallback.
+- **Gemini live status:** Verified synthetic tool calling (`{"gemini_tool_call":"verified"}`) using the `x-goog-api-key` `v1beta` path with the supplied `AQ.` test key against `gemini-3.5-flash-lite` (updated as the codebase default after `gemini-2.5-flash` returned HTTP `404` for new users). Without a configured key, investigations use deterministic rule-based fallback.
 - **Gmail live status:** Unverified (`gmail_sender_identity: "unconfigured"`). Email dispatch, threading, and reply polling have been tested only with simulated/fixture transports.
 - **Imports:** Local-only (`imports.sqlite` and local Python workers); disabled on Vercel and demo mode, and separate from BigQuery.
 - **Benchmark numbers:** The pandas vs. cuDF timings in `data/benchmark_results.csv` are static checked-in numbers and are unverified.

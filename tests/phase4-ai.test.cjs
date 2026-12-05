@@ -159,7 +159,7 @@ test('F-036 normalizes models/ prefix, uses v1beta responseSchema, surfaces reda
   t.mock.method(global, 'fetch', async (url, options) => {
     calls.push({ url: String(url), options });
     if (String(url).endsWith('/v1beta/models')) {
-      return new Response(JSON.stringify({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] }));
+      return new Response(JSON.stringify({ models: [{ name: 'models/gemini-3.5-flash-lite', supportedGenerationMethods: ['generateContent'] }] }));
     }
     if (String(url).includes('missing-model')) {
       return new Response(JSON.stringify({
@@ -170,11 +170,15 @@ test('F-036 normalizes models/ prefix, uses v1beta responseSchema, surfaces reda
   });
 
   const listed = await listGeminiModels();
-  assert.deepEqual(listed, ['gemini-2.5-flash']);
+  assert.deepEqual(listed, ['gemini-3.5-flash-lite']);
 
-  await callGeminiApi({ synthetic: true }, { model: ' models/gemini-2.5-flash ' });
-  const genCall = calls.find(entry => entry.url.includes(':generateContent'));
-  assert.equal(genCall.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+  await callGeminiApi({ synthetic: true });
+  const defaultCall = calls.find(entry => entry.url.includes(':generateContent'));
+  assert.equal(defaultCall.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+
+  await callGeminiApi({ synthetic: true }, { model: ' models/gemini-3.5-flash-lite ' });
+  const genCall = calls.filter(entry => entry.url.includes(':generateContent')).at(-1);
+  assert.equal(genCall.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
   const payload = JSON.parse(genCall.options.body);
   assert.equal(payload.generationConfig.responseJsonSchema, undefined);
   assert.equal(payload.generationConfig.responseSchema?.type, 'OBJECT');

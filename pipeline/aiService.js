@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { buildContent } = require('./ai-templates');
 
 const VERSION = 'grounded-text-v1';
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const MAX_RESPONSE_BYTES = 32 * 1024;
 const MAX_CACHE = 256;
 const CACHE_TTL = 120_000;

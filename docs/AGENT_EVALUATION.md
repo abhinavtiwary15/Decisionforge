@@ -76,11 +76,11 @@ The deployment smoke test served the built interface and bundle on one loopback 
 
 A second smoke check ran the same build behind a loopback HTTPS gateway. The client rejected the ephemeral certificate until explicitly trusted. The test confirmed the upload link was scoped to the requested document, the wrong origin was rejected, the same receipt was available after restarting the backend, and a staff import of the matching GSTR-2B reconciled to `CLEAN_MATCH`. Revoking the link produced HTTP 404 on subsequent use. Run `npm run test:pilot` after the build.
 
-After the Gemini `v1beta` endpoint and readiness fixes, the live provider probe (`node --env-file-if-exists=.env.local scripts/check-providers.cjs`) returned `{"gemini_tool_call":"failed","gmail_sender_identity":"unconfigured","gemini_detail":{"code":"provider_http","http_status":401,"provider_reason":"ACCESS_TOKEN_TYPE_UNSUPPORTED"}}`. The configured token was rejected by Gemini REST API key auth (`x-goog-api-key`), which requires a Google AI Studio `AIza...` key; without one, investigations use deterministic rule-based fallback.
+Probing the supplied `AQ.` key directly showed why `gemini-2.5-flash` previously failed (`404`: `no longer available to new users`) while `v1beta/models` accepted `x-goog-api-key` (`200`). Running `scripts/check-providers.cjs` against `gemini-3.5-flash-lite` (now the default `GEMINI_MODEL`) returned `{"gemini_tool_call":"verified","gmail_sender_identity":"unconfigured"}`. Without a working `GEMINI_API_KEY`, investigations use deterministic rule-based fallback.
 
 Unverified areas that remain open:
 
-- **Gemini (unverified live):** Live Gemini tool calling failed with HTTP `401` (`ACCESS_TOKEN_TYPE_UNSUPPORTED`) against the supplied token; real LLM tool selection needs verification with a standard AI Studio `AIza...` key.
+- **Gemini (end-to-end production key):** Synthetic tool calling (`fixture_ready`) succeeded live with `gemini-3.5-flash-lite` and the supplied `AQ.` test key; real customer deployments still require configuring a valid active `GEMINI_API_KEY`.
 - **Gmail (unverified live):** `gmail_sender_identity` is `unconfigured`; all outreach and reply handling were verified only against in-process or simulated HTTP fixtures, not a live Gmail inbox.
 - **Demo planner and mailbox (scripted/simulated):** `npm run demo:agent` and `npm run test:demo` drive the case workflow with a scripted planner and simulated mailbox.
 - **Imports (local-only):** Purchase Register and GSTR-2B imports are processed locally in SQLite and Python workers and are disabled on Vercel and demo mode; they do not load into BigQuery.
