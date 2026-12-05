@@ -1,4 +1,4 @@
-const { requestGemini, geminiConfigured } = require('../pipeline/aiService');
+const { requestGemini, listGeminiModels, geminiConfigured } = require('../pipeline/aiService');
 const { createCaseMailbox } = require('../server/case-gmail');
 
 async function checkGemini() {
@@ -23,12 +23,18 @@ async function checkMailbox() {
   return 'sender_verified';
 }
 
-Promise.allSettled([checkGemini(), checkMailbox()]).then(results => {
+Promise.allSettled([checkGemini(), checkMailbox()]).then(async results => {
   const [gemini, gmail] = results.map(result => result.status === 'fulfilled' ? result.value : 'failed');
   const failure = results[0].reason;
+  let modelsAvailable;
+  if (failure?.status === 404) {
+    try { modelsAvailable = (await listGeminiModels({ timeoutMs: 4000 })).slice(0, 10); } catch { modelsAvailable = undefined; }
+  }
   const geminiDetail = failure && {
     code: /^[a-z_]{1,35}$/.test(failure.code || '') ? failure.code : 'transport_or_response',
     ...(Number.isInteger(failure.status) && { http_status: failure.status }),
+    ...(failure.providerReason && { provider_reason: failure.providerReason }),
+    ...(modelsAvailable && { available_models: modelsAvailable }),
     ...(/^[A-Z_]{1,25}$/.test(failure.cause?.code || '') && { transport: failure.cause.code }),
   };
   console.log(JSON.stringify({ gemini_tool_call: gemini, gmail_sender_identity: gmail, ...(geminiDetail && { gemini_detail: geminiDetail }) }));

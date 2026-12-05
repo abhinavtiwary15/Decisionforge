@@ -28,10 +28,28 @@ const AMOUNT_SLOTS = new Set(['pr_amount', 'gstr2b_amount', 'itc_at_risk', 'itc_
 
 
 class GeminiError extends Error {
-  constructor(code, status) {
+  constructor(code, status, providerReason = null) {
     super(code);
     this.code = code;
     this.status = status;
+    this.providerReason = providerReason;
+  }
+}
+
+function normalizeModel(model) {
+  const raw = typeof model === 'string' && model.trim() ? model.trim() : DEFAULT_MODEL;
+  const cleaned = raw.replace(/^models\//i, '');
+  if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(cleaned)) throw new GeminiError('invalid_model');
+  return cleaned;
+}
+
+function safeProviderReason(raw) {
+  try {
+    const parsed = JSON.parse(raw);
+    const reason = parsed?.error?.details?.find(d => typeof d?.reason === 'string')?.reason || parsed?.error?.status;
+    return typeof reason === 'string' && /^[A-Z0-9_]{1,48}$/.test(reason) ? reason : null;
+  } catch {
+    return null;
   }
 }
 
@@ -134,7 +152,7 @@ async function callGeminiApi(data, { model = process.env.GEMINI_MODEL || DEFAULT
       temperature: 0.1,
       maxOutputTokens: 300,
       responseMimeType: 'application/json',
-      responseJsonSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
+      responseSchema: { type: 'OBJECT', properties: { text: { type: 'STRING' } }, required: ['text'] },
     },
   }, { model, timeoutMs });
   try {
@@ -147,7 +165,7 @@ async function callGeminiApi(data, { model = process.env.GEMINI_MODEL || DEFAULT
 async function requestGemini(body, { model = process.env.GEMINI_MODEL || DEFAULT_MODEL, timeoutMs = 8000 } = {}) {
   const key = getGeminiApiKey();
   if (!key) throw new GeminiError('key_unavailable');
-  if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(model)) throw new GeminiError('invalid_model');
+  const resolvedModel = normalizeModel(model);
   const controller = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -158,7 +176,7 @@ async function requestGemini(body, { model = process.env.GEMINI_MODEL || DEFAULT
   });
 
   async function request() {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${resolvedModel}:generateContent`, {
       method: 'POST',
       redirect: 'error',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
@@ -166,8 +184,14 @@ async function requestGemini(body, { model = process.env.GEMINI_MODEL || DEFAULT
       body: JSON.stringify(body),
     });
     if (!response.ok) {
+      let reason = null;
+      try {
+        reason = safeProviderReason(await readBounded(response, controller));
+      } catch {
+        reason = null;
+      }
       controller.abort();
-      throw new GeminiError('provider_http', response.status);
+      throw new GeminiError('provider_http', response.status, reason);
     }
     const raw = await readBounded(response, controller);
     try {
@@ -180,6 +204,48 @@ async function requestGemini(body, { model = process.env.GEMINI_MODEL || DEFAULT
     }
   }
 
+  try {
+    return await Promise.race([request(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function listGeminiModels({ timeoutMs = 8000 } = {}) {
+  const key = getGeminiApiKey();
+  if (!key) throw new GeminiError('key_unavailable');
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new GeminiError('timeout'));
+      controller.abort();
+    }, timeoutMs);
+  });
+  async function request() {
+    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+      redirect: 'error',
+      headers: { 'x-goog-api-key': key },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      let reason = null;
+      try { reason = safeProviderReason(await readBounded(response, controller)); } catch { reason = null; }
+      controller.abort();
+      throw new GeminiError('provider_http', response.status, reason);
+    }
+    const raw = await readBounded(response, controller);
+    try {
+      const list = JSON.parse(raw).models;
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter(item => Array.isArray(item?.supportedGenerationMethods) && item.supportedGenerationMethods.includes('generateContent'))
+        .map(item => String(item.name || '').replace(/^models\//i, ''))
+        .filter(Boolean);
+    } catch {
+      throw new GeminiError('invalid_structure');
+    }
+  }
   try {
     return await Promise.race([request(), timeout]);
   } finally {
@@ -256,4 +322,4 @@ function getTemplate(record, type = 'explanation', lang = 'en') {
   return buildContent(record, type, lang).template;
 }
 
-module.exports = { geminiConfigured: () => Boolean(getGeminiApiKey()), callGeminiApi, requestGemini, createAiService, renderStructuredText, getTemplate, buildContent };
+module.exports = { geminiConfigured: () => Boolean(getGeminiApiKey()), callGeminiApi, requestGemini, listGeminiModels, createAiService, renderStructuredText, getTemplate, buildContent };

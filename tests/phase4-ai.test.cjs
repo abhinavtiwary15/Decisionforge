@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const test = require('node:test');
-const { buildContent, callGeminiApi, createAiService, renderStructuredText } = require('../pipeline/aiService');
+const { buildContent, callGeminiApi, createAiService, listGeminiModels, renderStructuredText, requestGemini } = require('../pipeline/aiService');
 
 const record = {
   reconciliation_id: 'a'.repeat(64), invoice_number: 'INV-2026-001',
@@ -151,4 +151,36 @@ test('F03 an empty Gemini key setting never consumes a neighboring environment v
   const fetch = t.mock.method(global, 'fetch', async () => { throw new Error('Provider must not be called.'); });
   await assert.rejects(callGeminiApi({ synthetic: true }), /key_unavailable/);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('F-036 normalizes models/ prefix, uses v1beta responseSchema, surfaces redacted error reason and lists models', async t => {
+  mockKey(t);
+  const calls = [];
+  t.mock.method(global, 'fetch', async (url, options) => {
+    calls.push({ url: String(url), options });
+    if (String(url).endsWith('/v1beta/models')) {
+      return new Response(JSON.stringify({ models: [{ name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] }] }));
+    }
+    if (String(url).includes('missing-model')) {
+      return new Response(JSON.stringify({
+        error: { code: 404, message: 'models/missing-model is not found for API version v1beta', status: 'NOT_FOUND' },
+      }), { status: 404 });
+    }
+    return modelEnvelope('{{finding}}\n{{next_step}}');
+  });
+
+  const listed = await listGeminiModels();
+  assert.deepEqual(listed, ['gemini-2.5-flash']);
+
+  await callGeminiApi({ synthetic: true }, { model: ' models/gemini-2.5-flash ' });
+  const genCall = calls.find(entry => entry.url.includes(':generateContent'));
+  assert.equal(genCall.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+  const payload = JSON.parse(genCall.options.body);
+  assert.equal(payload.generationConfig.responseJsonSchema, undefined);
+  assert.equal(payload.generationConfig.responseSchema?.type, 'OBJECT');
+
+  await assert.rejects(
+    requestGemini({ contents: [] }, { model: 'missing-model' }),
+    err => err.code === 'provider_http' && err.status === 404 && err.providerReason === 'NOT_FOUND',
+  );
 });
