@@ -19,6 +19,28 @@ node -e "const c=require('node:crypto'), token=c.randomBytes(32).toString('base6
 
 Set `ACCESS_USERS_JSON` to a one-line JSON array. Each entry has `token_sha256`, a case-sensitive `tenant` identifier, an array of uppercase client GSTINs in `clients`, and an optional Boolean `admin`. Give each firm its raw token over a secure channel. Store only the digest in the environment. Assign a GSTIN to one firm. Administrators can read cache diagnostics. A new client must already be on the firm's allowlist before local onboarding.
 
+For case access, add a stable `user_id` to each member’s token entry and issue each member their own token. User IDs are scoped to the firm. Existing firm tokens can continue to use the other routes. The case API is available in the writable local deployment and stores data in `data/local-cases` by default. Set `DECISIONFORGE_CASE_DIR` to use a different persistent directory.
+
+- `POST /api/cases` accepts `{ "reconciliation_id": "…" }`. It opens a case owned by the caller, or returns the existing case. Cases with a known filing period have a close period ID scoped to the firm and client.
+- `GET /api/cases/:id` returns the case and its evidence timeline to named members who are authorized for the client.
+- `POST /api/cases/:id/evidence` accepts an integer `expected_version`. It reads the same reconciliation record again and appends a snapshot if the evidence changed. A stale version returns HTTP 409. Review the latest snapshot before retrying.
+- `POST /api/cases/:id/sign-off` accepts the reviewed `expected_version` and requires a named user with `"case_role": "ca"`. It rechecks the source before signing. A verified match needs both source row IDs. Changed evidence invalidates the pending sign-off, and a later refresh preserves the history of previously signed versions.
+- `POST /api/cases/:id/investigate` starts a bounded Gemini tool sequence in Invoice Detail. The planner sees coverage and reconciliation outcomes. It selects a case action such as requesting a statement, preparing approved outreach, or requesting CA sign-off. If Gemini is unavailable, the case records a rule-based trace. The local worker wakes on a correlated reply and rechecks waiting cases at five-minute intervals. The worker skips a new model call when the observed evidence and outreach state are unchanged.
+- After outreach starts, the investigation trace includes an outreach status check. The planner receives delivery and approval states and whether a reply was recorded. The message body, addresses, and provider IDs stay out of the model request. Provider calls share a 12-second planning deadline.
+- A CA can approve one exact email and one reminder in Invoice Detail. Configure a dedicated Gmail sender with send and read access using `CASE_GMAIL_TENANT`, `CASE_GMAIL_SENDER`, and a comma-separated `CASE_GMAIL_RECIPIENTS` test allowlist. Provide `CASE_GMAIL_REFRESH_TOKEN`, `CASE_GMAIL_OAUTH_CLIENT_ID`, and `CASE_GMAIL_OAUTH_CLIENT_SECRET` for renewal, or `CASE_GMAIL_ACCESS_TOKEN` for a short test session. The worker verifies the mailbox identity, checks statement coverage and evidence versions, and pauses ambiguous deliveries for review. Use synthetic cases and controlled inboxes for evaluation. [Google OAuth setup](https://developers.google.com/identity/protocols/oauth2/web-server)
+- A CA can withdraw queued outreach while Gmail is being verified. Once the send request starts, check any uncertain delivery in the mailbox before taking further action. The worker holds these deliveries for manual review after a restart.
+- When a local import finishes reconciliation, the worker rechecks existing cases for that client and filing period. Fresh evidence cancels queued outreach while the CA reviews the new version. If the first email reaches the reminder deadline without a delivery attempt, both messages expire.
+- Open **Case event history** to see recorded approvals, message transitions, replies, evidence versions, handoffs and sign-off. New signed close packs include the full event history. The event log starts when this version of the app opens the database. Older evidence, decisions and message records remain available in their original sections.
+- Open **Firm Close Board** to assign a GSTIN and filing period to an authorized owner and CA reviewer, track the latest local inputs, and hand cases to other associates with a note. Numbers appear once the latest local register and statement have completed reconciliation together. A separate firm's data and warehouse-only totals are outside this local coverage view.
+- **Review import exceptions** lists quarantined and failed local imports. Open the receipt to inspect the issue and upload a corrected file. A failed or quarantined latest file blocks financial ledger and export reads for the selected client scope until a replacement reconciles. The exception receipt remains available for review.
+- Open **Review close pack** to inspect both local source imports and their reconciled rows. The assigned CA reviewer can sign the exact snapshot, with a written carry-forward decision if it contains outstanding work. Download any signed version as a readable PDF or as the original JSON working paper. The PDF records the in-app approval and source payload digest. A pack limited by size returns an error.
+- Use **Group open work by supplier** to review the visible cases for one supplier within a single client and filing period. The board shows the ranked first 20 cases per period. Each email and reminder still requires approval from its invoice case.
+- An internal duplicate case keeps the original extra claim. After the preparer uploads a corrected register, the worker can verify removal when one remaining claim matches the anchored GSTR-2B row. A CA signs the new evidence. A new receipt for that same row requires a new sign-off. Older duplicate cases need their original matched reference captured while the original files are still available.
+- In **Data Quality Flags**, open an invoice with an unknown amount and investigate it. A CA can review the suggested document selection and create a scoped upload link. If the corrected source produces one clean match against the same unaffected source row and receipt, the worker links that result to the existing case for CA sign-off. The original evidence stays accessible, and ambiguous or entirely replaced evidence stays open for review.
+- Set `DECISIONFORGE_INTAKE_ORIGIN` to the app’s public HTTPS origin, or `http://localhost:3000` for local testing. Use the writable deployment for the firm configured in `DECISIONFORGE_TENANT`. A CA can create and revoke a seven-day link for selected documents from **Document requests**. The client can upload only to the selected GSTIN and period. Staff open the received file from the board, review its mapping or statement checks, then commit the import. If a reverse proxy serves the HTTPS app, keep the Express listener private behind it. The ordinary review and commit routes still require a loopback connection to Express and a named firm session for the board.
+- In a firm with named users, only a CA can approve a reusable column mapping. Each version is scoped to a client and the exact file headers. Associates can still map and commit individual imports. Import receipts record the approved version if the submitted mapping matches it.
+- In **Firm memory for this client**, a CA can record or retire a supplier address and approve a structured playbook for an exception type. Record the source used to verify the address or approve the workflow. A queued email is held if its approved contact changes. A playbook preference can route an investigation internally or escalate it. Statement checks and CA closure rules still apply.
+
 | Variable | Use |
 |---|---|
 | `DEMO_MODE` | Set to `true` for labeled fixtures. To see a demo client, include `07FTCJJ3204D7Z5` in the demo token's allowlist. Imports, exports and review writes are disabled in demo mode. |
@@ -27,7 +49,8 @@ Set `ACCESS_USERS_JSON` to a one-line JSON array. Each entry has `token_sha256`,
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Gemini API key and optional model override. The key goes in the provider header. Drafts identify whether Gemini or a rule-based template produced them. |
 | `PORT`, `CORS_ORIGIN` | Local Node port, default 3001. Same-origin API access is the default. Set an exact origin when a trusted frontend runs separately. |
 | `DECISIONFORGE_TENANT` | Tenant allowed to use local imports on this instance, default `local`. |
-| `DECISIONFORGE_DATA_DIR`, `DECISIONFORGE_IMPORT_DIR`, `DECISIONFORGE_REVIEW_DIR` | Optional local data and SQLite paths. Import and review directories default to subdirectories of `data/`. Restrict access to them and include them in local backups. |
+| `DECISIONFORGE_DATA_DIR`, `DECISIONFORGE_IMPORT_DIR`, `DECISIONFORGE_REVIEW_DIR`, `DECISIONFORGE_CASE_DIR` | Optional local data and SQLite paths. Import, review and case directories default to subdirectories of `data/`. |
+| `DECISIONFORGE_PENDING_INTAKE_DAYS` | Retain an uncommitted client upload for 30 days by default. Set 1–365 days. Expiry clears the staged document and preserves the receipt. |
 | `DECISIONFORGE_PYTHON` | Optional Python interpreter override for import workers. |
 | `REVIEW_REDIS_REST_URL`, `REVIEW_REDIS_REST_TOKEN` | Optional Vercel review store. Use a dedicated, private HTTPS Redis REST service that supports JSON command arrays via POST. Select a region and retention policy suitable for client notes. |
 
@@ -40,7 +63,51 @@ npm run dev
 
 Vite proxies `/api` to port 3001. Update the proxy in `vite.config.mjs` if changing the backend port. Sign in with the raw firm token. The browser retains it in the current tab's session storage until sign-out or the session ends.
 
+### Run the built pilot app
+
+Set `DECISIONFORGE_SERVE_WEB=true` in the backend environment. Set `DECISIONFORGE_BIND_HOST=127.0.0.1` and use a local HTTPS reverse proxy when enabling remote client links. Configure a persistent data directory and the same public origin in `DECISIONFORGE_INTAKE_ORIGIN`. The built frontend and API share one origin. Use the Vite development server only while editing the frontend.
+
+```sh
+npm run build
+npm run start
+npm run test:pilot
+node --env-file-if-exists=.env scripts/check-providers.cjs
+```
+
+`GET /api/local-ready` checks writable local storage and runs the Python reconciliation worker with empty synthetic fixtures. It requires a named user in the local firm. `GET /api/ready` checks the warehouse separately. The provider command performs one synthetic Gemini tool call and reads the configured Gmail profile. It prints only status, with a failure exit code when either provider is unavailable. A matching Gmail profile verifies sender identity. Verify delivery and replies separately with controlled inboxes.
+
+The pilot smoke command also runs a loopback HTTPS gateway with a temporary OpenSSL certificate. It tests the built UI, scoped upload link, staff import through TLS, and reconciliation after restarting the backend. Set `OPENSSL_PATH` if OpenSSL is installed outside your system path or, on Windows, outside the default Git for Windows installation.
+
+Use the [paired pilot protocol and scorecard](docs/AGENT_EVALUATION.md#run-a-paired-pilot) to record independent CA review and compare the manual and agent workflows on the same sanitized cases.
+
+### Back up and restore a local firm workspace
+
+Stop the backend before taking a production backup so the case, import, and review databases represent the same point in the workflow. Use the same environment and directory overrides as the backend. Keep backup and restored directories on encrypted storage with restricted access.
+
+```sh
+node --env-file-if-exists=.env scripts/local-state.cjs backup path/to/new-backup
+node scripts/local-state.cjs restore path/to/new-backup path/to/new-restored-data
+```
+
+Restore creates a new data directory and checks the file hashes and database integrity. It holds queued and uncertain sends for manual review and revokes old upload links. Point `DECISIONFORGE_DATA_DIR` at the restored directory and clear the case, import, and review directory overrides before starting a recovery instance. Confirm `restored-from.json` exists, then check an authorized client’s signed pack and import receipt. Keep mailbox credentials disabled during the drill. A failed restore can leave an incomplete destination without that receipt.
+
+The archive contains local databases and the client registry. Back up configuration and secrets separately. Cloud data, external mailbox history, and client copies need their own controls. Pending intake expiry applies to live staged data. Committed records, signed packs, downloaded files, and older archives need their own retention schedule.
+
+### Offboard a client from local records
+
+When the firm's retention policy authorizes deletion, take a current offline backup and run this command on a private volume. The command removes the selected firm and client's imports, reviews, cases, correspondence, intake requests, memory, and signed packs in a new directory, then records the counts in `client-offboarding.json`.
+
+```sh
+node scripts/client-offboarding.cjs <verified-backup> <new-data-directory> <firm-id> <client-gstin>
+```
+
+Verify the receipt, remove the client from the firm’s token allowlists, and switch the local deployment to the new directory after checking that retained clients still open. The source and earlier backups remain intact. Apply the firm's deletion schedule to those copies and separately review warehouse rows, mailbox copies, and exported working papers. Other clients' restored pending emails require review and their existing upload links must be reissued, as with an ordinary restore.
+
 ## Verification
+
+Run `npm run test:agent` for the two synthetic end-to-end agent scenarios. The [agent evaluation](docs/AGENT_EVALUATION.md) includes the observed output and the review checklist.
+
+For the interactive demo, run `npm run build` and `npm run demo:agent`. Open the loopback link printed in the terminal and sign in with its temporary token. Each run starts a new synthetic workspace. The Firm Close Board shows a missing statement, an internal duplicate, and an invoice that needs supplier outreach. The banner identifies the scripted planner and simulated mailbox. After processing the first email, select **Restart demo worker** to start a new backend process from the same local database. Run `npm run test:demo` to exercise the same walkthrough in Chrome.
 
 ```sh
 npm run lint
