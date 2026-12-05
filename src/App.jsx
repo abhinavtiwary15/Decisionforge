@@ -119,7 +119,7 @@ export default function App({ signOut }) {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      <main className="flex-1 p-4 md:p-8 md:ml-64 min-h-screen w-full max-w-full overflow-x-hidden">
+      <main className="flex-1 min-w-0 p-4 md:p-8 md:ml-64 min-h-screen w-full max-w-full overflow-x-hidden">
         {session.agent_sandbox && <AgentSandbox state={sandbox} onState={updateSandbox} />}
         {source === 'demo' && (
           <p role="status" className="mb-4 border border-brass bg-paper p-3 font-bold">DEMO DATA · Exports are disabled.</p>

@@ -175,11 +175,11 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
       )}
 
       {/* Needs Attention Panel */}
-      <div className="bg-paper border border-vermillion border-opacity-30">
-        <div className="p-4 flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <span className="material-symbols-outlined text-vermillion">report_problem</span>
-            <div>
+      <div className="bg-paper border border-vermillion border-opacity-30 min-w-0">
+        <div className="p-4 flex flex-wrap justify-between items-center gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="material-symbols-outlined text-vermillion shrink-0">report_problem</span>
+            <div className="min-w-0">
               <h2 className="section-header">Data Quality Flags: Action Required</h2>
               <p className="text-[11px] text-ink-60 font-sans">
                 {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} data quality flags in the selected scope.`}
@@ -188,7 +188,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
             </div>
           </div>
           <button type="button" aria-expanded={dqExpanded}
-            className="flex items-center gap-2 px-2 py-1 hover:bg-ink-5" onClick={() => setDqExpanded(value => !value)}>
+            className="flex items-center gap-2 px-2 py-1 hover:bg-ink-5 shrink-0" onClick={() => setDqExpanded(value => !value)}>
             <span className="font-mono text-xs text-vermillion font-bold uppercase">
               {dqExpanded ? 'Collapse' : 'Expand List'}
             </span>

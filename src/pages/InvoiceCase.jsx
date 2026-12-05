@@ -231,7 +231,7 @@ export default function InvoiceCase({ reconciliationId, vendorDraft, sandbox }) 
             <ol className="list-decimal pl-5">{invoiceCase.investigation.trace.map(step => <li key={step.tool}>
               {step.tool.replaceAll('_', ' ')} · {step.tool === 'inspect_outreach'
                 ? <OutreachToolResult result={step.result} />
-                : <code>{JSON.stringify(step.result)}</code>}
+                : <code className="break-all">{JSON.stringify(step.result)}</code>}
             </li>)}</ol>
           </details>
         </div>}

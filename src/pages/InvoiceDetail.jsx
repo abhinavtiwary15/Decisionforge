@@ -393,7 +393,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
             </span>
           </div>
         </div>
-        <div className="flex gap-4 mt-6 justify-end">
+        <div className="flex flex-wrap gap-3 mt-6 justify-end">
           {/* Triggers the "Draft Client Explanation" in the CDC below — honest
               representation of escalating: draft the communication for your client. */}
           <button type="button" onClick={() => handleQuickDraft('client')}

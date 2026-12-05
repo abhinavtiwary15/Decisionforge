@@ -378,6 +378,26 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   await originalClaim.click();
   await page.waitForFunction(reconciliation => location.hash === '#/invoice/' + reconciliation, {}, id);
   console.log('Chrome displayed archived duplicate evidence and navigated to the retained claim.');
+  assert.doesNotMatch(await fs.readFile('src/components/ErrorBoundary.jsx', 'utf8'), /className="ml-64 /);
+  await page.setViewport({ width: 390, height: 844 });
+  for (const route of ['dashboard', 'close', 'quarantine', 'risk', 'ledger', 'mismatch', 'vendor', 'upload', 'reports', 'invoice/' + id]) {
+    await page.evaluate(r => { location.hash = '#/' + r; }, route);
+    await delay(250);
+    const overflow = await page.evaluate(() => {
+      const main = document.querySelector('main');
+      return {
+        route: location.hash,
+        doc: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        main: main ? main.scrollWidth > main.clientWidth : false,
+        docW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth,
+        mainSW: main?.scrollWidth, mainCW: main?.clientWidth,
+      };
+    });
+    assert.equal(overflow.doc, false, JSON.stringify(overflow));
+    assert.equal(overflow.main, false, JSON.stringify(overflow));
+  }
+  await page.setViewport({ width: 1280, height: 900 });
+  console.log('Chrome 390px mobile viewport passed with zero horizontal overflow across all main routes.');
   assert.deepEqual(errors, []);
   await page.goto(url + '?client=fixture#/intake/' + 'x'.repeat(43));
   await visible('Submit GST documents');

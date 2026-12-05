@@ -30,7 +30,7 @@ export class ErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="ml-64 flex-1 min-h-screen p-8 flex items-start justify-center pt-20"
+        <div className="w-full min-w-0 min-h-screen p-4 md:p-8 flex items-start justify-center pt-12 md:pt-20"
              style={{ fontFamily: "'IBM Plex Sans', sans-serif" }}>
           <div
             style={{
