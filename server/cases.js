@@ -540,6 +540,11 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
     } finally {
       ticking = false;
     }
+  }, close() {
+    if (db) {
+      db.close();
+      db = null;
+    }
   } };
 }
 

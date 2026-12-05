@@ -23,9 +23,9 @@ function createApp(options = {}) {
   const app = express();
   const sandbox = options.agentSandbox;
   const routes = express.Router();
-  const project = process.env.BIGQUERY_PROJECT_ID || 'decisionforge-501312';
+  const project = (process.env.BIGQUERY_PROJECT_ID || '').trim();
   const dataset = process.env.BIGQUERY_DATASET || 'gst_notices';
-  if (!/^[A-Za-z0-9-]+$/.test(project) || !/^[A-Za-z0-9_]+$/.test(dataset)) {
+  if ((project && !/^[A-Za-z0-9-]+$/.test(project)) || !/^[A-Za-z0-9_]+$/.test(dataset)) {
     throw new Error('Invalid BigQuery project or dataset identifier.');
   }
   const tableName = table => '`' + [project, dataset, table].join('.') + '`';
@@ -65,7 +65,7 @@ function createApp(options = {}) {
 
   let bigqueryClientInstance = null;
   function getBigQueryClient() {
-    if (demoMode() || sandbox) return null;
+    if (!project || demoMode() || sandbox) return null;
     if (bigqueryClientInstance) return bigqueryClientInstance;
     if (!process.env.BIGQUERY_CREDENTIALS && process.env.VERCEL) {
       return null;
@@ -251,11 +251,112 @@ function createApp(options = {}) {
   routes.get('/health', (req, res) => res.json({ status: 'ok', imports_enabled: !process.env.VERCEL && !demoMode() }));
 
   // 1. GET /api/clients  (TTL: 120s — stable summary stats)
+  function summarizeClients(rows, quality = []) {
+    const byClient = new Map();
+    const ensure = gstin => {
+      if (!byClient.has(gstin)) {
+        byClient.set(gstin, {
+          client_gstin: gstin, total_invoice_count: 0, risk_count: 0, total_itc_at_risk: 0,
+          missing_in_2b_count: 0, amount_mismatch_count: 0, timing_difference_count: 0,
+          duplicate_claim_count: 0, missing_in_register_count: 0, clean_match_count: 0,
+          invalid_gstin_count: 0,
+        });
+      }
+      return byClient.get(gstin);
+    };
+    const countMap = {
+      CLEAN_MATCH: 'clean_match_count',
+      TIMING_DIFFERENCE: 'timing_difference_count',
+      MISSING_IN_2B: 'missing_in_2b_count',
+      AMOUNT_MISMATCH: 'amount_mismatch_count',
+      MISSING_IN_REGISTER: 'missing_in_register_count',
+      DUPLICATE_CLAIM: 'duplicate_claim_count',
+    };
+    for (const r of rows) {
+      if (!r.client_gstin || isTestGstin(r.client_gstin) || !r.risk_label) continue;
+      const summary = ensure(r.client_gstin);
+      summary.total_invoice_count++;
+      const field = countMap[r.mismatch_type];
+      if (field) summary[field]++;
+      if (['CRITICAL', 'HIGH'].includes(r.risk_label)) summary.risk_count++;
+      summary.total_itc_at_risk += parseFloat(r.itc_at_risk) || 0;
+    }
+    for (const flag of quality) {
+      if (!flag.client_gstin || isTestGstin(flag.client_gstin)) continue;
+      ensure(flag.client_gstin).invalid_gstin_count++;
+    }
+    return [...byClient.values()].map(c => ({
+      ...c,
+      total_itc_at_risk: Math.round(c.total_itc_at_risk * 100) / 100,
+    }));
+  }
+
+  function summarizeByClient(rows) {
+    const byClient = {};
+    rows.forEach(r => {
+      const k = r.client_gstin || 'UNKNOWN';
+      if (!byClient[k]) byClient[k] = { client_gstin: k, total_invoices: 0, risk_count: 0, total_itc_at_risk: 0, missing_in_2b: 0, amount_mismatch: 0, timing_diff: 0, duplicate: 0 };
+      byClient[k].total_invoices++;
+      if (['CRITICAL', 'HIGH'].includes(r.risk_label)) byClient[k].risk_count++;
+      byClient[k].total_itc_at_risk += parseFloat(r.itc_at_risk) || 0;
+      if (r.mismatch_type === 'MISSING_IN_2B') byClient[k].missing_in_2b++;
+      if (r.mismatch_type === 'AMOUNT_MISMATCH') byClient[k].amount_mismatch++;
+      if (r.mismatch_type === 'TIMING_DIFFERENCE') byClient[k].timing_diff++;
+      if (r.mismatch_type === 'DUPLICATE_CLAIM') byClient[k].duplicate++;
+    });
+    return Object.values(byClient).map(c => ({
+      ...c, total_itc_at_risk: Math.round(c.total_itc_at_risk * 100) / 100,
+    })).sort((a, b) => b.total_itc_at_risk - a.total_itc_at_risk);
+  }
+
+  function summarizeTrend(rows) {
+    const byPeriod = {};
+    rows.forEach(r => {
+      const k = r.filing_period || 'No GSTR-2B record';
+      if (!byPeriod[k]) byPeriod[k] = { filing_period: k, total_invoices: 0, mismatch_count: 0, total_itc_at_risk: 0, critical_count: 0, high_count: 0 };
+      byPeriod[k].total_invoices++;
+      if (r.mismatch_type !== 'CLEAN_MATCH') byPeriod[k].mismatch_count++;
+      byPeriod[k].total_itc_at_risk += parseFloat(r.itc_at_risk) || 0;
+      if (r.risk_label === 'CRITICAL') byPeriod[k].critical_count++;
+      if (r.risk_label === 'HIGH') byPeriod[k].high_count++;
+    });
+    return Object.values(byPeriod).map(p => ({
+      ...p, total_itc_at_risk: Math.round(p.total_itc_at_risk * 100) / 100,
+    })).sort((a, b) => String(a.filing_period).localeCompare(String(b.filing_period)));
+  }
+
+  function summarizeVendors(rows) {
+    const byVendor = {};
+    rows.forEach(r => {
+      const k = r.vendor_gstin;
+      if (!k) return;
+      if (!byVendor[k]) {
+        byVendor[k] = {
+          vendor_gstin: k, vendor_name: r.vendor_name || k, total_invoices: 0, clean_matches: 0,
+          missing_in_2b: 0, amount_mismatches: 0, timing_differences: 0, duplicate_claims: 0, total_itc_at_risk: 0,
+        };
+      }
+      const v = byVendor[k];
+      v.total_invoices++;
+      if (r.mismatch_type === 'CLEAN_MATCH') v.clean_matches++;
+      else if (r.mismatch_type === 'MISSING_IN_2B') v.missing_in_2b++;
+      else if (r.mismatch_type === 'AMOUNT_MISMATCH') v.amount_mismatches++;
+      else if (r.mismatch_type === 'TIMING_DIFFERENCE') v.timing_differences++;
+      else if (r.mismatch_type === 'DUPLICATE_CLAIM') v.duplicate_claims++;
+      v.total_itc_at_risk += parseFloat(r.itc_at_risk) || 0;
+    });
+    return Object.values(byVendor).map(v => ({
+      ...v,
+      total_itc_at_risk: Math.round(v.total_itc_at_risk * 100) / 100,
+      match_rate: v.total_invoices > 0 ? Math.round((v.clean_matches / v.total_invoices) * 1000) / 10 : 0,
+    })).sort((a, b) => b.total_itc_at_risk - a.total_itc_at_risk || a.vendor_gstin.localeCompare(b.vendor_gstin));
+  }
+
   routes.get('/clients', async (req, res) => {
     if (sandbox) return res.json(fixtures(req, sandbox.clients));
     if (demoMode()) return res.json(fixtures(req, MOCK_CLIENTS));
     let bqClients;
-    const bq = getBigQueryClient();
+    const bq = req.inputs.source === 'local' ? null : getBigQueryClient();
     if (bq) {
       try {
         const [rows] = await readQuery(bq, {
@@ -267,15 +368,27 @@ function createApp(options = {}) {
         console.warn('[/api/clients] BQ failed:');
         return unavailable(res);
       }
+    } else if (req.inputs.source === 'local' || (!project && !process.env.VERCEL)) {
+      const localRows = imports.completedRows(req);
+      if (localRows === null) {
+        if (req.inputs.source === 'local') return forbidden(res);
+        bqClients = [];
+      } else {
+        bqClients = fixtures(req, summarizeClients(localRows, imports.qualityFlags(req)));
+      }
     } else {
       return unavailable(res);
     }
 
     // Merge registered clients that aren't yet in BQ summary
     const registered = await getRegisteredClients(req);
+    const registeredByGstin = new Map(registered.map(r => [r.client_gstin, r]));
     const existingGstins = new Set(bqClients.map(c => c.client_gstin));
 
-    const merged = [...bqClients];
+    const merged = bqClients.map(c => ({
+      ...c,
+      ...(registeredByGstin.get(c.client_gstin)?.client_name ? { client_name: registeredByGstin.get(c.client_gstin).client_name } : {}),
+    }));
     registered.forEach(reg => {
       if (reg.client_gstin && !existingGstins.has(reg.client_gstin) && !isTestGstin(reg.client_gstin)) {
         merged.push({
@@ -539,6 +652,14 @@ function createApp(options = {}) {
   });
 
   routes.get('/data-quality', async (req, res) => {
+    if (req.inputs.source === 'local') {
+      const localSnapshot = imports.qualitySnapshot(req);
+      if (localSnapshot === null) return forbidden(res);
+      return res.json({
+        data: localSnapshot.map(row => ({ ...row, validation_error: row.validation_error || row.explanation })),
+        coverage: 'local_only',
+      });
+    }
     const localFlags = (imports.qualitySnapshot(req) ?? []).map(row => ({
       ...row, validation_error: row.validation_error || row.explanation,
     }));
@@ -564,8 +685,19 @@ function createApp(options = {}) {
   // 6. Cache stats endpoint (useful for debugging)
   routes.get('/cache-stats', (req, res) => res.json(cache.stats()));
 
+  function localAnalyticsRows(req) {
+    const rows = imports.completedRows(req);
+    if (rows === null) return null;
+    return fixtures(req, rows.filter(r => r.risk_label));
+  }
+
   // 7. Analytics: ITC at risk ranked by client_gstin
   routes.get('/analytics/risk-by-client', async (req, res) => {
+    if (req.inputs.source === 'local' || (!demoMode() && !project && !process.env.VERCEL)) {
+      const localRows = localAnalyticsRows(req);
+      if (localRows === null) return req.inputs.source === 'local' ? forbidden(res) : unavailable(res);
+      return res.json(summarizeByClient(localRows));
+    }
     const bq = getBigQueryClient();
     if (bq) {
       try {
@@ -593,19 +725,7 @@ function createApp(options = {}) {
     }
     // Minimal mock fallback: derive from MOCK_RECONCILIATION
     if (!demoMode()) return unavailable(res);
-    const byClient = {};
-    fixtures(req, MOCK_RECONCILIATION).forEach(r => {
-      const k = r.client_gstin || 'UNKNOWN';
-      if (!byClient[k]) byClient[k] = { client_gstin: k, total_invoices: 0, risk_count: 0, total_itc_at_risk: 0, missing_in_2b: 0, amount_mismatch: 0, timing_diff: 0, duplicate: 0 };
-      byClient[k].total_invoices++;
-      if (['CRITICAL','HIGH'].includes(r.risk_label)) byClient[k].risk_count++;
-      byClient[k].total_itc_at_risk += (parseFloat(r.itc_at_risk) || 0);
-      if (r.mismatch_type === 'MISSING_IN_2B')     byClient[k].missing_in_2b++;
-      if (r.mismatch_type === 'AMOUNT_MISMATCH')   byClient[k].amount_mismatch++;
-      if (r.mismatch_type === 'TIMING_DIFFERENCE') byClient[k].timing_diff++;
-      if (r.mismatch_type === 'DUPLICATE_CLAIM')   byClient[k].duplicate++;
-    });
-    return res.json(Object.values(byClient).sort((a, b) => b.total_itc_at_risk - a.total_itc_at_risk));
+    return res.json(summarizeByClient(fixtures(req, MOCK_RECONCILIATION)));
   });
 
   // 8. Analytics: mismatch count + ITC at risk by filing_period (time trend)
@@ -614,6 +734,11 @@ function createApp(options = {}) {
   // - If client_gstin is omitted/falsy: returns full cross-client aggregate across all clients (never empty or defaulted).
   routes.get('/analytics/trend', async (req, res) => {
     const { client_gstin } = req.inputs;
+    if (req.inputs.source === 'local' || (!demoMode() && !project && !process.env.VERCEL)) {
+      const localRows = localAnalyticsRows(req);
+      if (localRows === null) return req.inputs.source === 'local' ? forbidden(res) : unavailable(res);
+      return res.json(summarizeTrend(localRows));
+    }
     const bq = getBigQueryClient();
     if (bq) {
       try {
@@ -647,24 +772,18 @@ function createApp(options = {}) {
     }
     // Mock fallback — optionally filtered by client_gstin
     if (!demoMode()) return unavailable(res);
-    const source = fixtures(req, MOCK_RECONCILIATION);
-    const byPeriod = {};
-    source.forEach(r => {
-      const k = r.filing_period || 'No GSTR-2B record';
-      if (!byPeriod[k]) byPeriod[k] = { filing_period: k, total_invoices: 0, mismatch_count: 0, total_itc_at_risk: 0, critical_count: 0, high_count: 0 };
-      byPeriod[k].total_invoices++;
-      if (r.mismatch_type !== 'CLEAN_MATCH') byPeriod[k].mismatch_count++;
-      byPeriod[k].total_itc_at_risk += (parseFloat(r.itc_at_risk) || 0);
-      if (r.risk_label === 'CRITICAL') byPeriod[k].critical_count++;
-      if (r.risk_label === 'HIGH')     byPeriod[k].high_count++;
-    });
-    return res.json(Object.values(byPeriod).sort((a, b) => String(a.filing_period).localeCompare(String(b.filing_period))));
+    return res.json(summarizeTrend(fixtures(req, MOCK_RECONCILIATION)));
   });
 
   // 9. GET /api/vendor-summary  — per-vendor aggregation from vendor_compliance_summary view.
   // Returns one row per vendor (~80 rows). Aggregation happens in BigQuery, not the frontend,
   // so CLEAN_MATCH rows (ordered last in risk_ranked) are correctly counted here.
   routes.get('/vendor-summary', async (req, res) => {
+    if (req.inputs.source === 'local' || (!demoMode() && !project && !process.env.VERCEL)) {
+      const localRows = localAnalyticsRows(req);
+      if (localRows === null) return req.inputs.source === 'local' ? forbidden(res) : unavailable(res);
+      return res.json(summarizeVendors(localRows));
+    }
     const bq = getBigQueryClient();
     if (bq) {
       try {
@@ -696,36 +815,7 @@ function createApp(options = {}) {
 
     // Mock fallback: derive per-vendor aggregation from MOCK_RECONCILIATION
     if (!demoMode()) return unavailable(res);
-    const byVendor = {};
-    fixtures(req, MOCK_RECONCILIATION).forEach(r => {
-      const k = r.vendor_gstin;
-      if (!k) return;
-      if (!byVendor[k]) byVendor[k] = {
-        vendor_gstin: k,
-        vendor_name: r.vendor_name || 'Unknown Vendor',
-        total_invoices: 0,
-        clean_matches: 0,
-        missing_in_2b: 0,
-        amount_mismatches: 0,
-        timing_differences: 0,
-        duplicate_claims: 0,
-        total_itc_at_risk: 0
-      };
-      const v = byVendor[k];
-      v.total_invoices++;
-      if (r.mismatch_type === 'CLEAN_MATCH')       v.clean_matches++;
-      else if (r.mismatch_type === 'MISSING_IN_2B')  v.missing_in_2b++;
-      else if (r.mismatch_type === 'AMOUNT_MISMATCH')v.amount_mismatches++;
-      else if (r.mismatch_type === 'TIMING_DIFFERENCE') v.timing_differences++;
-      else if (r.mismatch_type === 'DUPLICATE_CLAIM')   v.duplicate_claims++;
-      v.total_itc_at_risk += parseFloat(r.itc_at_risk) || 0;
-    });
-    const result = Object.values(byVendor).map(v => ({
-      ...v,
-      total_itc_at_risk: Math.round(v.total_itc_at_risk * 100) / 100,
-      match_rate: v.total_invoices > 0 ? Math.round((v.clean_matches / v.total_invoices) * 1000) / 10 : 0
-    }));
-    return res.json(result.sort((a, b) => b.total_itc_at_risk - a.total_itc_at_risk));
+    return res.json(summarizeVendors(fixtures(req, MOCK_RECONCILIATION)));
   });
 
 
@@ -751,7 +841,7 @@ function createApp(options = {}) {
     }
   });
 
-  registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
+  const reviews = registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
   const mailbox = options.caseMailbox ?? (process.env.VERCEL || demoMode() ? null : createCaseMailbox());
   const tenant = process.env.DECISIONFORGE_TENANT || 'local';
   const origin = clientIntakeOrigin();
@@ -764,6 +854,11 @@ function createApp(options = {}) {
     intake: { imports, origin, tenant, publicIntake },
     dataDir, demoMode, mailbox, now: options.caseNow, chooseCaseTool: options.chooseCaseTool, fixturePlanner: Boolean(sandbox),
   });
+  app.locals.close = () => {
+    imports.close?.();
+    app.locals.caseOutreach.close?.();
+    reviews.close?.();
+  };
 
   if (sandbox) {
     routes.get('/agent-sandbox', (_req, res) => res.json(sandbox.state()));

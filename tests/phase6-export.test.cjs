@@ -6,6 +6,7 @@ const { token, user, authenticated, demoClients } = require('./access-fixtures.c
 
 test('N05 export uses one query snapshot with time and a verified total', async t => {
   process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'snapshot', [demoClients[0]])]);
+  process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
   process.env.BIGQUERY_CREDENTIALS = '{}';
   process.env.DEMO_MODE = 'false';
   process.env.VERCEL = '1';

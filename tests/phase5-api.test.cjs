@@ -52,6 +52,7 @@ async function listen(app, run) {
 test('F01 F03 G03 L02 authenticate all routes, isolate tenants, persist authorized reviews and probe readiness', async t => {
   process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'firmA', [a]), user(beta, 'firmB', [b], true)]);
   process.env.DEMO_MODE = 'false';
+  process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
   process.env.BIGQUERY_CREDENTIALS = '{}';
   process.env.GEMINI_API_KEY = 'fixture-gemini-key';
   process.env.DECISIONFORGE_TENANT = 'firmA';
@@ -147,6 +148,7 @@ test('G03 hosted review storage uses a scoped atomic key and fails closed when m
   process.env.VERCEL = '1';
   process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'firmA', [a]), user(beta, 'firmB', [b])]);
   process.env.DEMO_MODE = 'false';
+  process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
   process.env.BIGQUERY_CREDENTIALS = '{}';
   delete process.env.REVIEW_REDIS_REST_URL;
   delete process.env.REVIEW_REDIS_REST_TOKEN;

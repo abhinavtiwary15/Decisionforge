@@ -88,6 +88,14 @@ function registerReviewRoutes(routes, { findInvoice, dataDir, demoMode }) {
 
   routes.get('/reconciliation/review', review);
   routes.post('/reconciliation/review', review);
+  return {
+    close() {
+      if (database) {
+        database.close();
+        database = null;
+      }
+    },
+  };
 }
 
 module.exports = { registerReviewRoutes };

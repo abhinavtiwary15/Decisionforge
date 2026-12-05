@@ -8,6 +8,7 @@ test('D02 draft lookup verifies changed and deleted records before consulting ca
   process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'local', [demoClients[0]])]);
   process.env.VERCEL = '1';
   process.env.DEMO_MODE = 'false';
+  process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
   process.env.BIGQUERY_CREDENTIALS = '{}';
   process.env.GEMINI_API_KEY = 'api-fixture-key';
   const id = 'b'.repeat(64);

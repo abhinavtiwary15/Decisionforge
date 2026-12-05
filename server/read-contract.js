@@ -54,10 +54,12 @@ function invoiceQuery(query) {
   return { reconciliation_id: query.reconciliation_id };
 }
 
-const scopedQuery = query => ({ client_gstin: clientGstin(query.client_gstin) });
+const sourceChoice = value => choice(value, ['bigquery', 'local'], 'source', 'bigquery');
+const sourceOnlyQuery = query => ({ source: sourceChoice(query.source) });
+const scopedQuery = query => ({ client_gstin: clientGstin(query.client_gstin), source: sourceChoice(query.source) });
 
 const readQueries = {
-  '/clients': () => ({}),
+  '/clients': sourceOnlyQuery,
   '/reconciliation': pageQuery,
   '/reconciliation/detail': invoiceQuery,
   '/communication/draft': query => ({
@@ -71,8 +73,8 @@ const readQueries = {
     ...pageQuery({ ...query, limit: undefined, offset: undefined }),
     type: choice(query.type, ['ledger', 'detailed', 'summary', 'quality', 'compliance'], 'type'),
   }),
-  '/analytics/risk-by-client': () => ({}),
-  '/analytics/trend': query => ({ client_gstin: clientGstin(query.client_gstin) }),
+  '/analytics/risk-by-client': sourceOnlyQuery,
+  '/analytics/trend': scopedQuery,
   '/vendor-summary': scopedQuery,
 };
 

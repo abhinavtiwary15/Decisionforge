@@ -16,6 +16,7 @@ async function withApp(entry, mode, run) {
   process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'local', demoClients)]);
   process.env.VERCEL = '1';
   process.env.DEMO_MODE = String(mode);
+  process.env.BIGQUERY_PROJECT_ID = 'fixture-project';
   process.env.BIGQUERY_CREDENTIALS = '{}';
   delete require.cache[require.resolve(entry)];
   const app = require(entry);

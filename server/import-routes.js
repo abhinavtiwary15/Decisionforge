@@ -424,6 +424,13 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
       if (!clients) return null;
       return store || existsSync(path.join(directory, 'imports.sqlite')) ? getStore().periodInputs(clients, keys, includeResults) : [];
     },
+    close() {
+      clearInterval(timer);
+      if (store) {
+        store.close();
+        store = null;
+      }
+    },
   };
 }
 

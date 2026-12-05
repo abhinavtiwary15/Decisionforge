@@ -26,7 +26,7 @@ test('firm cases isolate identical invoice references and persist evidence versi
       user(legacy, 'firmA', [a]),
       { ...user(restricted, 'firmA', [c]), user_id: 'ravi' },
     ]),
-    DEMO_MODE: 'false', BIGQUERY_CREDENTIALS: '{}', DECISIONFORGE_DATA_DIR: directory,
+    DEMO_MODE: 'false', BIGQUERY_PROJECT_ID: 'fixture-project', BIGQUERY_CREDENTIALS: '{}', DECISIONFORGE_DATA_DIR: directory,
     DECISIONFORGE_CASE_DIR: directory, VERCEL: '',
     DECISIONFORGE_TENANT: 'firmA',
   })) process.env[key] = value;
@@ -341,7 +341,7 @@ test('F-011 auto-created and carried-forward periods default reviewer to creatin
       { ...user(caTwo, 'firmF011', [clientGstin]), user_id: 'ca-2', case_role: 'ca' },
       { ...user(assoc, 'firmF011', [clientGstin]), user_id: 'assoc-1' },
     ]),
-    DEMO_MODE: 'false', BIGQUERY_CREDENTIALS: '{}', DECISIONFORGE_DATA_DIR: dir,
+    DEMO_MODE: 'false', BIGQUERY_PROJECT_ID: 'fixture-project', BIGQUERY_CREDENTIALS: '{}', DECISIONFORGE_DATA_DIR: dir,
     DECISIONFORGE_CASE_DIR: dir, DECISIONFORGE_TENANT: 'firmF011',
   });
   t.mock.method(BigQuery.prototype, 'query', async () => [[{

@@ -1,3 +1,4 @@
+const { BigQuery } = require('@google-cloud/bigquery');
 const { token, user, authenticated, demoClients } = require('./access-fixtures.cjs');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -381,5 +382,144 @@ test('N03 missing recipient is quarantined and visible only to the uploading fir
     assert.equal(unrelated.status, 503);
   } finally {
     await Promise.all([server.stop(), isolated?.stop()]);
+  }
+});
+
+test('F-022 empty or unset BIGQUERY_PROJECT_ID disables BigQuery, serves local data cleanly, and supports graceful shutdown', async t => {
+  const { createApp } = require('../server/app');
+  const bqQuery = t.mock.method(BigQuery.prototype, 'query', async () => {
+    throw new Error('BigQuery must not be called when BIGQUERY_PROJECT_ID is disabled');
+  });
+
+  for (const setting of ['', undefined]) {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-bq-disabled-'));
+    const prior = {
+      BIGQUERY_PROJECT_ID: process.env.BIGQUERY_PROJECT_ID,
+      BIGQUERY_CREDENTIALS: process.env.BIGQUERY_CREDENTIALS,
+      DEMO_MODE: process.env.DEMO_MODE,
+      VERCEL: process.env.VERCEL,
+      ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON,
+      DECISIONFORGE_TENANT: process.env.DECISIONFORGE_TENANT,
+      DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+      DECISIONFORGE_IMPORT_DIR: process.env.DECISIONFORGE_IMPORT_DIR,
+      DECISIONFORGE_CASE_DIR: process.env.DECISIONFORGE_CASE_DIR,
+      DECISIONFORGE_REVIEW_DIR: process.env.DECISIONFORGE_REVIEW_DIR,
+    };
+    if (setting === undefined) delete process.env.BIGQUERY_PROJECT_ID;
+    else process.env.BIGQUERY_PROJECT_ID = setting;
+    delete process.env.BIGQUERY_CREDENTIALS;
+    process.env.DEMO_MODE = 'false';
+    delete process.env.VERCEL;
+    process.env.DECISIONFORGE_TENANT = 'local-only-tenant';
+    process.env.DECISIONFORGE_DATA_DIR = dir;
+    process.env.DECISIONFORGE_IMPORT_DIR = path.join(dir, 'imports');
+    process.env.DECISIONFORGE_CASE_DIR = path.join(dir, 'cases');
+    process.env.DECISIONFORGE_REVIEW_DIR = path.join(dir, 'reviews');
+    const localRegistered = '09LVEJR7606R4ZA';
+    process.env.ACCESS_USERS_JSON = JSON.stringify([user(token, 'local-only-tenant', [client, localRegistered])]);
+
+    const app = createApp({ dataDir: dir });
+    const listener = app.listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const port = listener.address().port;
+    const req = async (route, options = {}) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api${route}`, {
+        ...options,
+        headers: { Authorization: 'Bearer ' + token, ...(options.headers || {}) },
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const sendCsv = async () => {
+      const form = new FormData();
+      form.append('file', new Blob([csv], { type: 'text/csv' }), 'register.csv');
+      const staged = await req('/purchase-register/upload?client_gstin=' + client, { method: 'POST', body: form });
+      assert.equal(staged.status, 201);
+      return req('/purchase-register/ingest', json({ client_gstin: client, import_id: staged.body.import_id, mapping }));
+    };
+    const sendGstr2b = async () => {
+      const form = new FormData();
+      form.append('file', new Blob([JSON.stringify(b2b)], { type: 'application/json' }), 'gstr2b.json');
+      const staged = await req('/gstr2b/upload?client_gstin=' + client, { method: 'POST', body: form });
+      assert.equal(staged.status, 201);
+      return req('/purchase-register/ingest', json({ client_gstin: client, import_id: staged.body.import_id }));
+    };
+
+    try {
+      const prIngest = await sendCsv();
+      assert.equal(prIngest.status, 202);
+      const b2bIngest = await sendGstr2b();
+      assert.equal(b2bIngest.status, 202);
+      const deadline = Date.now() + 8000;
+      let status = {};
+      while (Date.now() < deadline) {
+        status = await req(`/imports/${b2bIngest.body.import_id}?client_gstin=${client}`);
+        if (status.body.status === 'completed') break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      assert.equal(status.body.status, 'completed');
+
+      const onboard = await req('/clients', json({ client_gstin: localRegistered, client_name: 'Registered Local Client' }));
+      assert.equal(onboard.status, 200);
+
+      const clientsRes = await req('/clients');
+      assert.equal(clientsRes.status, 200);
+      assert.deepEqual(clientsRes.body.map(c => c.client_gstin).sort(), [localRegistered, client].sort());
+      const activeClient = clientsRes.body.find(c => c.client_gstin === client);
+      assert.equal(activeClient.total_invoice_count, 1);
+      assert.equal(activeClient.clean_match_count, 1);
+
+      for (const localRoute of [
+        `/reconciliation?source=local&client_gstin=${client}`,
+        `/exports?type=summary&source=local&client_gstin=${client}`,
+        `/data-quality?source=local&client_gstin=${client}`,
+        `/vendor-summary?source=local&client_gstin=${client}`,
+        `/analytics/risk-by-client?source=local`,
+        `/analytics/trend?source=local`,
+      ]) {
+        const res = await req(localRoute);
+        assert.equal(res.status, 200, `Expected 200 for ${localRoute}, got ${res.status}`);
+      }
+      assert.equal(bqQuery.mock.callCount(), 0);
+    } finally {
+      listener.closeAllConnections?.();
+      await new Promise(resolve => listener.close(resolve));
+      app.locals.close?.();
+      for (const [key, value] of Object.entries(prior)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  const shutdownDir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-shutdown-'));
+  const priorDataDir = process.env.DECISIONFORGE_DATA_DIR;
+  process.env.DECISIONFORGE_DATA_DIR = shutdownDir;
+  delete require.cache[require.resolve('../server')];
+  const serverSource = require('../server');
+  try {
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+      const listener = serverSource.listen(0, '127.0.0.1');
+      await once(listener, 'listening');
+      const interval = setInterval(() => {}, 10000);
+      let closedApp = false;
+      const fakeApp = { locals: { close: () => { closedApp = true; } } };
+      let exitCode;
+      let exitedResolve;
+      const exited = new Promise(resolve => { exitedResolve = resolve; });
+      serverSource.locals.installGracefulShutdown(listener, fakeApp, interval, code => {
+        exitCode = code;
+        exitedResolve();
+      });
+      process.emit(signal);
+      await exited;
+      assert.equal(exitCode, 0);
+      assert.equal(closedApp, true);
+    }
+  } finally {
+    serverSource.locals.close?.();
+    if (priorDataDir === undefined) delete process.env.DECISIONFORGE_DATA_DIR;
+    else process.env.DECISIONFORGE_DATA_DIR = priorDataDir;
+    await fs.rm(shutdownDir, { recursive: true, force: true });
   }
 });
