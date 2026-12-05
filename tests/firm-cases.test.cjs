@@ -270,6 +270,7 @@ test('firm cases isolate identical invoice references and persist evidence versi
       const april = (await request(board, ca)).body.data.find(entry => entry.filing_period === '2026-04');
       assert.equal(april.carried[0].owner_user_id, 'asha');
       assert.equal(april.carried[0].from_period, '2026-03');
+      assert.equal(april.reviewer_user_id, 'partner');
       const later = importStore.stage(a, 'gstr2b', {}, 'fixture-2b');
       importStore.commit(a, later.id, [], { filing_period: period.filing_period }, true);
       assert.equal((await request(board, ca)).body.data[0].inputs.coverage, 'blocked');
@@ -315,4 +316,81 @@ test('firm cases isolate identical invoice references and persist evidence versi
   process.env.DECISIONFORGE_DATA_DIR = restored;
   await withServer(async request => assert.deepEqual((await request(signedPackPath, ca)).body, signedPackSnapshot));
   console.log('Offboarding drill: selected client case, pack, imports and memory removed in new copy; other firm and original archive preserved.');
+});
+
+test('F-011 auto-created and carried-forward periods default reviewer to creating CA and keep non-assigned 403', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-f011-'));
+  const caOne = 'f011-ca-one-token-123456';
+  const caTwo = 'f011-ca-two-token-123456';
+  const assoc = 'f011-assoc-token-123456';
+  const clientGstin = '29BBBBB1111B2Z6';
+  const recId = 'c'.repeat(64);
+  const savedEnv = {
+    ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON, DEMO_MODE: process.env.DEMO_MODE,
+    BIGQUERY_CREDENTIALS: process.env.BIGQUERY_CREDENTIALS, DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+    DECISIONFORGE_CASE_DIR: process.env.DECISIONFORGE_CASE_DIR, DECISIONFORGE_TENANT: process.env.DECISIONFORGE_TENANT,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  Object.assign(process.env, {
+    ACCESS_USERS_JSON: JSON.stringify([
+      { ...user(caOne, 'firmF011', [clientGstin]), user_id: 'ca-1', case_role: 'ca' },
+      { ...user(caTwo, 'firmF011', [clientGstin]), user_id: 'ca-2', case_role: 'ca' },
+      { ...user(assoc, 'firmF011', [clientGstin]), user_id: 'assoc-1' },
+    ]),
+    DEMO_MODE: 'false', BIGQUERY_CREDENTIALS: '{}', DECISIONFORGE_DATA_DIR: dir,
+    DECISIONFORGE_CASE_DIR: dir, DECISIONFORGE_TENANT: 'firmF011',
+  });
+  t.mock.method(BigQuery.prototype, 'query', async () => [[{
+    reconciliation_id: recId, client_gstin: clientGstin, vendor_gstin: '07AAAAA0000A1Z5',
+    invoice_number: 'F011-INV', mismatch_type: 'MISSING_IN_2B', itc_at_risk: 1000,
+    pr_invoice_date: '2026-05-10', filing_period: '2026-05',
+  }]]);
+  const importStore = openImportStore(path.join(dir, 'local-imports'), 'firmF011');
+  try {
+    for (const period of ['2026-05', '2026-06']) {
+      const pr = importStore.stage(clientGstin, 'pr', {}, 'pr-' + period);
+      const b2b = importStore.stage(clientGstin, 'gstr2b', {}, '2b-' + period);
+      importStore.commit(clientGstin, pr.id, [], { filing_period: period }, false);
+      importStore.commit(clientGstin, b2b.id, [], { filing_period: period }, false);
+      const job = importStore.claim();
+      importStore.finish(job.id, job.lease, { rows: [], summary: { clean_matches: 0, mismatches: 0, data_quality: 0, itc_at_risk_cents: 0 } }, null);
+    }
+  } finally {
+    importStore.close();
+  }
+  const server = createApp({ dataDir: dir }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(res => { server.closeAllConnections?.(); server.close(res); }));
+  const base = 'http://127.0.0.1:' + server.address().port + '/api';
+  const req = async (route, tok, body) => {
+    const r = await fetch(base + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { ...authenticated({}, tok).headers, ...(body && { 'Content-Type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // CA creates case on 2026-05 -> auto-created close period defaults reviewer to creating CA (ca-1)
+  assert.equal((await req('/cases', caOne, { reconciliation_id: recId })).status, 201);
+  const may = (await req('/close-periods', caOne)).body.data.find(p => p.filing_period === '2026-05');
+  assert.equal(may.reviewer_user_id, 'ca-1');
+  const mayPack = (await req('/close-periods/' + may.id + '/pack', caOne)).body;
+  assert.equal(mayPack.can_sign, true);
+  // Different CA (ca-2) and associate still get 403
+  assert.equal((await req('/close-periods/' + may.id + '/pack/sign', caTwo, { digest: mayPack.digest, disposition: 'Wrong CA' })).status, 403);
+  assert.equal((await req('/close-periods/' + may.id + '/pack/sign', assoc, { digest: mayPack.digest, disposition: 'Assoc' })).status, 403);
+  // Creating CA (ca-1) signs & carries forward into 2026-06 -> defaults reviewer to ca-1
+  assert.equal((await req('/close-periods/' + may.id + '/pack/sign', caOne, { digest: mayPack.digest, disposition: 'Carry to June' })).status, 201);
+  const june = (await req('/close-periods', caOne)).body.data.find(p => p.filing_period === '2026-06');
+  assert.equal(june.reviewer_user_id, 'ca-1');
+  const junePack = (await req('/close-periods/' + june.id + '/pack', caOne)).body;
+  assert.equal((await req('/close-periods/' + june.id + '/pack/sign', caOne, { digest: junePack.digest, disposition: 'Close June' })).status, 201);
+  // Verify UI renders assign reviewer prompt when unassigned
+  const panelSource = await fs.readFile('src/pages/ClosePackPanel.jsx', 'utf8');
+  assert.match(panelSource, /Assign a CA reviewer/);
 });

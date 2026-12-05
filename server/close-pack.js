@@ -185,9 +185,20 @@ function registerClosePackRoutes(routes, { handler, transaction, openPeriod, per
       const version = (latest?.version ?? 0) + 1;
       db.prepare(`INSERT INTO close_packs VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(period.id, version, digest,
         req.auth.user_id, signedAt, disposition.trim(), carry, pack.text);
-      if (carry) db.prepare(`INSERT INTO close_periods (id, tenant, client_gstin, filing_period, created_at)
-        VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant, client_gstin, filing_period) DO NOTHING`)
-        .run(randomUUID(), period.tenant, period.client_gstin, carry, signedAt);
+      if (carry) {
+        db.prepare(`INSERT INTO close_periods (id, tenant, client_gstin, filing_period, created_at)
+          VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant, client_gstin, filing_period) DO NOTHING`)
+          .run(randomUUID(), period.tenant, period.client_gstin, carry, signedAt);
+        const nextRow = db.prepare('SELECT id FROM close_periods WHERE tenant = ? AND client_gstin = ? AND filing_period = ?')
+          .get(period.tenant, period.client_gstin, carry);
+        if (nextRow) {
+          const [y, m] = carry.split('-').map(Number);
+          const nextDue = m === 12 ? `${y + 1}-01-20` : `${y}-${String(m + 1).padStart(2, '0')}-20`;
+          db.prepare(`INSERT INTO close_assignments (period_id, owner_user_id, reviewer_user_id, due_date, revision)
+            VALUES (?, ?, ?, ?, 1) ON CONFLICT(period_id) DO NOTHING`)
+            .run(nextRow.id, period.owner_user_id || req.auth.user_id, req.auth.user_id, nextDue);
+        }
+      }
       return { status: 201, receipt: packVersions(db, period.id)[0] };
     });
     if (result.status === 404) return missing(res);

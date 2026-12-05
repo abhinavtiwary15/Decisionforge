@@ -117,7 +117,7 @@ function PeriodCard({ period, canManage, edit, handoff }) {
           {file.kind === 'pr' ? 'Register' : 'GSTR-2B'} · {file.status.replaceAll('_', ' ')} · {file.id}
         </li>)}</ul>}
       </div>
-      {showPack && <ClosePackPanel period={period} onSigned={setSigned} />}
+      {showPack && <ClosePackPanel period={period} onSigned={setSigned} canManage={canManage} onAssign={edit} />}
       {showIntake && <IntakeRequestsPanel period={period} />}
       {period.carried?.length > 0 && <details className="text-sm">
         <summary className="font-semibold">Carried from an earlier period · {period.carried.length}</summary>

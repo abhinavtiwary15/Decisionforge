@@ -4,7 +4,7 @@ import { downloadFile } from '../exports.mjs';
 
 const button = 'border border-ink/40 px-3 py-2 text-sm font-semibold btn-outline-hover disabled:opacity-50';
 
-export default function ClosePackPanel({ period, onSigned }) {
+export default function ClosePackPanel({ period, onSigned, canManage, onAssign }) {
   const [state, setState] = useState(null);
   const [operation, setOperation] = useState(null);
   const [error, setError] = useState(null);
@@ -111,6 +111,11 @@ export default function ClosePackPanel({ period, onSigned }) {
             </label>}
             <button className={button} type="submit" disabled={Boolean(operation)}>Sign this version</button>
           </form>}
+        {!data.can_sign && !period.reviewer_user_id && data.digest !== data.versions[0]?.digest &&
+          <div className="border border-brass/50 bg-ink-5 p-3 space-y-2">
+            <p>Assign a CA reviewer before signing this close pack.</p>
+            {canManage && onAssign && <button type="button" className={button} onClick={onAssign}>Assign reviewer</button>}
+          </div>}
       </>}
       {data?.versions.length > 0 && <ul className="space-y-2">{data.versions.map(version => <li key={version.version}
         className="flex flex-wrap items-center gap-3">

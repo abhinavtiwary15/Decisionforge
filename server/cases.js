@@ -293,9 +293,17 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
       const period = filingPeriod(invoice);
       const now = new Date().toISOString();
       if (/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) {
-        connection.prepare(`INSERT INTO close_periods (id, tenant, client_gstin, filing_period, created_at)
+        const periodId = randomUUID();
+        const createdPeriod = connection.prepare(`INSERT INTO close_periods (id, tenant, client_gstin, filing_period, created_at)
           VALUES (?, ?, ?, ?, ?) ON CONFLICT (tenant, client_gstin, filing_period) DO NOTHING`)
-          .run(randomUUID(), req.auth.tenant, invoice.client_gstin, period, now);
+          .run(periodId, req.auth.tenant, invoice.client_gstin, period, now);
+        if (createdPeriod.changes === 1 && req.auth.case_role === 'ca') {
+          const [year, mon] = period.split('-').map(Number);
+          const due = mon === 12 ? `${year + 1}-01-20` : `${year}-${String(mon + 1).padStart(2, '0')}-20`;
+          connection.prepare(`INSERT INTO close_assignments (period_id, owner_user_id, reviewer_user_id, due_date, revision)
+            VALUES (?, ?, ?, ?, 1) ON CONFLICT(period_id) DO NOTHING`)
+            .run(periodId, req.auth.user_id, req.auth.user_id, due);
+        }
       }
       const insert = connection.prepare(`INSERT INTO cases
         (id, tenant, client_gstin, reconciliation_id, filing_period, owner_user_id, created_at)
