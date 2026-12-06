@@ -9,17 +9,18 @@ const button = 'df-button df-button-secondary';
 export default function ImportExceptions() {
   const appData = useAppData();
   const isDemo = appData?.source === 'demo';
+  const hostedReadOnly = Boolean(appData) && !isDemo && appData.session?.imports_enabled === false;
   const waitingForSource = Boolean(appData) && !appData.prefetchDone;
   const [offset, setOffset] = useState(0);
   const [result, setResult] = useState(null);
   useEffect(() => {
-    if (waitingForSource || isDemo) return;
+    if (waitingForSource || isDemo || hostedReadOnly) return;
     const controller = new AbortController();
     api.getImportExceptions(offset, controller.signal).then(value => {
       if (!controller.signal.aborted) setResult({ ...value, offset });
     });
     return () => controller.abort();
-  }, [offset, waitingForSource, isDemo]);
+  }, [offset, waitingForSource, isDemo, hostedReadOnly]);
 
   const current = !waitingForSource && result?.offset === offset ? result : null;
   return <div className="ws-page ws-secondary ws-import-exceptions">
@@ -28,6 +29,8 @@ export default function ImportExceptions() {
     </WorkspaceHeader>
     {isDemo ? (
       <p role="status" className="ws-panel ws-state">Import exceptions are not available in demo mode.</p>
+    ) : hostedReadOnly ? (
+      <p role="status" className="ws-panel ws-state">Import exceptions require a writable server with durable SQLite storage. This hosted deployment shows read-only BigQuery views.</p>
     ) : <>
       {!current && <p role="status">Loading import exceptions…</p>}
       {current?.error && <p role="alert" className="text-vermillion">{current.error}</p>}

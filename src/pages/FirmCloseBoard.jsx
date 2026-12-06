@@ -214,6 +214,7 @@ function ClosePriorities({ periods }) {
 export default function FirmCloseBoard({ packsOnly = false }) {
   const appData = useAppData();
   const isDemo = appData?.source === 'demo';
+  const hostedReadOnly = Boolean(appData) && !isDemo && appData.session?.imports_enabled === false;
   const waitingForSource = Boolean(appData) && !appData.prefetchDone;
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -221,13 +222,13 @@ export default function FirmCloseBoard({ packsOnly = false }) {
   const [editing, setEditing] = useState(null);
 
   useEffect(() => {
-    if (waitingForSource || isDemo) return;
+    if (waitingForSource || isDemo || hostedReadOnly) return;
     const controller = new AbortController();
     api.getClosePeriods(offset, controller.signal).then(result => {
       if (!controller.signal.aborted) setState({ ...result, offset, revision });
     });
     return () => controller.abort();
-  }, [offset, revision, waitingForSource, isDemo]);
+  }, [offset, revision, waitingForSource, isDemo, hostedReadOnly]);
 
   const current = !waitingForSource && state?.offset === offset && state.revision === revision ? state : null;
   const data = current?.data;
@@ -236,7 +237,7 @@ export default function FirmCloseBoard({ packsOnly = false }) {
       <WorkspaceHeader title={packsOnly ? "Close Packs" : "Firm Close Board"} description={packsOnly
         ? "Select a client and filing period to review its evidence and signed working papers."
         : "Review filing-period coverage, assign outstanding work and open signed working papers."}>
-        {packsOnly ? <a href={pageHash("close")} className={button}>Firm Close Board</a> : <>
+        {packsOnly ? <a href={pageHash("close")} className={button}>Firm Close Board</a> : !hostedReadOnly && <>
           <a href={pageHash("quarantine")} className={button}>Review import exceptions</a>
           {!isDemo && data?.can_manage && <button type="button" className="df-button ws-dark" onClick={() => setEditing({})}>Add close period</button>}
         </>}
@@ -248,6 +249,8 @@ export default function FirmCloseBoard({ packsOnly = false }) {
       </dl>}
       {isDemo ? (
         <p role="status" className="ws-panel ws-state">Firm close board is not available in demo mode.</p>
+      ) : hostedReadOnly ? (
+        <p role="status" className="ws-panel ws-state">Firm close board and close packs require a writable server with durable SQLite storage. This hosted deployment shows read-only BigQuery reconciliation views.</p>
       ) : <>
         {!current && <p role="status" className="ws-panel ws-state">Loading close periods…</p>}
         {current?.error && <p role="alert" className="ws-panel ws-state">{current.error}</p>}

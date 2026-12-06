@@ -181,15 +181,17 @@ function InvestigationTrace({ investigation }) {
 
 export default function InvoiceCase({ reconciliationId, vendorDraft, sandbox }) {
   const { session } = useAppData();
+  const hostedReadOnly = session?.imports_enabled === false;
   const request = useRef(null);
   const [pendingAction, setPendingAction] = useState(null);
   const [invoiceCase, setInvoiceCase] = useState(null);
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(!hostedReadOnly);
   const [error, setError] = useState(null);
   const [canOpen, setCanOpen] = useState(false);
   const [showIntake, setShowIntake] = useState(false);
 
   useEffect(() => {
+    if (hostedReadOnly) return;
     const controller = new AbortController();
     request.current = controller;
     api.getInvoiceCase(reconciliationId, controller.signal).then(result => {
@@ -200,7 +202,7 @@ export default function InvoiceCase({ reconciliationId, vendorDraft, sandbox }) 
       setBusy(false);
     });
     return () => request.current?.abort();
-  }, [reconciliationId]);
+  }, [hostedReadOnly, reconciliationId]);
 
   const waiting = ['request_statement', 'wait_for_statement', 'request_corrected_source'].includes(invoiceCase?.investigation?.action) ||
     invoiceCase?.outreach?.messages.some(message => ['queued', 'sending'].includes(message.state));
@@ -247,6 +249,17 @@ export default function InvoiceCase({ reconciliationId, vendorDraft, sandbox }) 
   const packScope = invoiceCase?.status === 'closed' ? invoiceCase.close_period_id : null;
   const closePack = useScopedData(packScope, signal => packScope ? api.getClosePack(packScope, signal) : Promise.resolve({}));
   const signedPack = closePack.data?.versions?.[0];
+  if (hostedReadOnly) {
+    return (
+      <section id="invoice-case" aria-label="Reconciliation case" className="ws-panel case-workspace">
+        <header className="ws-panel-heading case-module-heading">
+          <div><h2>Reconciliation Case</h2><p>Case workflows require a writable server.</p></div>
+        </header>
+        <p role="status" className="case-message">Case investigation, vendor outreach, and CA sign-off require a writable Node and Python server. This hosted deployment shows read-only BigQuery reconciliation views.</p>
+      </section>
+    );
+  }
+
   return (
     <section id="invoice-case" aria-label="Reconciliation case" aria-busy={busy} className="ws-panel case-workspace">
       <header className="ws-panel-heading case-module-heading">

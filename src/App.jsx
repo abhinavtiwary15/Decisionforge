@@ -95,9 +95,11 @@ export default function App({ signOut }) {
       {session.mode === 'open' && (
         <div role="status" aria-label="Open demo banner" className="df-notice flex flex-wrap items-center justify-between gap-3" data-tone="warning">
           <span>{session.demo_banner || 'Public demo. Synthetic data only. Do not upload real client records.'}</span>
-          <button type="button" className="df-button df-button-secondary" onClick={handleResetDemo} disabled={resetBusy}>
-            {resetBusy ? 'Resetting…' : 'Reset demo'}
-          </button>
+          {session.imports_enabled !== false && (
+            <button type="button" className="df-button df-button-secondary" onClick={handleResetDemo} disabled={resetBusy}>
+              {resetBusy ? 'Resetting…' : 'Reset demo'}
+            </button>
+          )}
         </div>
       )}
       {resetError && <p role="alert" className="df-notice" data-tone="error">{resetError}</p>}
