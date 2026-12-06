@@ -81,7 +81,7 @@ export default function ReconciliationLedger({ setCurrentPage, setSelectedInvoic
           setSelectedClient('');
           setOffset(0);
         }}>
-          {bigqueryAvailable && <option value="bigquery">BigQuery</option>}
+          {bigqueryAvailable && <option value="bigquery">BigQuery (cloud)</option>}
           <option value="local">Imported locally</option>
         </select>
         <span className="ml-2 text-xs">The selected source is used for the ledger and CSV.</span>

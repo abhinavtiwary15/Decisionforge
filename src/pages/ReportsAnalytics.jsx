@@ -48,7 +48,7 @@ export default function ReportsAnalytics() {
     {context.session.imports_enabled && <label className="block mb-4">
       <span className="label-caps">Reports source</span>
       <select className="ml-2 bg-paper border border-ink/35 p-1" value={activeSource} onChange={event => setDataSource(event.target.value)}>
-        {bigqueryAvailable && <option value="bigquery">BigQuery</option>}
+        {bigqueryAvailable && <option value="bigquery">BigQuery (cloud)</option>}
         <option value="local">Imported locally</option>
       </select>
     </label>}

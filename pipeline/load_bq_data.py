@@ -37,8 +37,8 @@ def normalized_rows(path, fields):
             yield [row.get(name, "") for name in names]
 
 
-def validate_inputs(dataset, inputs):
-    if not re.fullmatch(r"[A-Za-z0-9_]+", dataset) or dataset.lower() == "gst_notices":
+def validate_inputs(dataset, inputs, allow_demo_target=False):
+    if not re.fullmatch(r"[A-Za-z0-9_]+", dataset) or (not allow_demo_target and dataset.lower() == "gst_notices"):
         raise ValueError("Specify a separate staging dataset. The gst_notices dataset is excluded.")
     for file, table, fields in inputs:
         count = sum(1 for _ in normalized_rows(file, fields))
@@ -53,13 +53,14 @@ def main():
     parser.add_argument("--pr", required=True, type=Path)
     parser.add_argument("--gstr2b", required=True, type=Path)
     parser.add_argument("--apply", action="store_true", help="Submit load jobs to the empty staging tables.")
+    parser.add_argument("--allow-demo-target", action="store_true", help="Allow loading into the synthetic demo gst_notices dataset.")
     args = parser.parse_args()
     inputs = [
         (args.pr, "purchase_register_raw", PR_FIELDS),
         (args.gstr2b, "gstr2b_raw", B_FIELDS),
     ]
     try:
-        validate_inputs(args.dataset, inputs)
+        validate_inputs(args.dataset, inputs, allow_demo_target=args.allow_demo_target)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

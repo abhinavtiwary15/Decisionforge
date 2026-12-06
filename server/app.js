@@ -305,17 +305,20 @@ function createApp(options = {}) {
     if (!isBigQueryConfigured) return false;
     if (!bqReadyProbe || bqReadyProbe.expires <= Date.now()) {
       bqReadyProbe = {
-        expires: Date.now() + 30_000,
+        expires: Date.now() + 300_000,
         promise: (async () => {
           let timer;
           try {
             const bq = getBigQueryClient();
             if (!bq) return false;
-            await Promise.race([
-              readQuery(bq, { query: `SELECT 1 FROM ${rankedView} LIMIT 1`, jobTimeoutMs: 2500 }),
-              new Promise((_, reject) => { timer = setTimeout(reject, 3000); }),
+            const [rows] = await Promise.race([
+              readQuery(bq, {
+                query: `SELECT table_name FROM \`${project}.${dataset}.INFORMATION_SCHEMA.TABLES\` WHERE table_name = 'reconciliation_risk_ranked' LIMIT 1`,
+                jobTimeoutMs: 7500,
+              }),
+              new Promise((_, reject) => { timer = setTimeout(reject, 8000); }),
             ]);
-            return true;
+            return Array.isArray(rows) && rows.length > 0;
           } catch {
             return false;
           } finally {
