@@ -1,6 +1,6 @@
 # DecisionForge design tokens
 
-These values come from `src/index.css`. The archived screen mockups under `docs/screens/` provide historical context.
+These values come from `src/index.css`.
 
 | Token | Value | Application |
 |---|---|---|
