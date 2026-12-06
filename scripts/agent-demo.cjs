@@ -6,6 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../server/app');
+const { chooseScriptedDemoTool } = require('../server/open-demo');
 const { seedDemoWorkspace } = require('../server/seed-demo');
 
 const clients = [
@@ -95,7 +96,7 @@ async function runWorker({ directory, generation }) {
     },
   };
   const app = createApp({ agentSandbox: sandbox, caseMailbox: mailbox, caseNow: () => clock,
-    chooseCaseTool: async allowed => ({ role: 'model', parts: [{ functionCall: { name: allowed[0], args: {} } }] }) });
+    chooseCaseTool: chooseScriptedDemoTool });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port;

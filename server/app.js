@@ -968,8 +968,10 @@ function createApp(options = {}) {
   app.locals.caseOutreach = registerCaseRoutes(routes, {
     findInvoice, localRows: req => imports.completedRows(req), hasStatement,
     periodInputs: (req, keys, details) => imports.periodInputs(req, keys, details),
+    vendorHistory: (req, client, period, vendorGstin) => imports.vendorHistory(req, client, period, vendorGstin),
     intake: { imports, origin, tenant, publicIntake },
-    dataDir, demoMode, mailbox, now: options.caseNow, chooseCaseTool: options.chooseCaseTool, fixturePlanner: Boolean(sandbox),
+    dataDir, demoMode, mailbox, now: options.caseNow, chooseCaseTool: options.chooseCaseTool,
+    fixturePlanner: options.fixturePlanner ?? Boolean(sandbox),
   });
   const autoSeedEnabled = openMode && !options.skipAutoSeed && !sandbox && !options.seedDemo && !demoMode() && !process.env.VERCEL;
   if (autoSeedEnabled) {

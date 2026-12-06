@@ -445,6 +445,49 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
     ) WHERE version = 1 ORDER BY client, filing_period, kind`).all(tenant, JSON.stringify(clients), JSON.stringify(keys));
   }
 
+  function vendorPeriodHistory(reqTenant, client, period, vendorGstin) {
+    if (reqTenant !== tenant || typeof client !== 'string' || typeof vendorGstin !== 'string' || !vendorGstin) {
+      return null;
+    }
+    const row = period ? db.prepare(`
+      ${ACTIVE_RUNS_CTE}
+      SELECT
+        COUNT(*) AS total_invoices,
+        SUM(CASE WHEN r.mismatch_type = 'CLEAN_MATCH' THEN 1 ELSE 0 END) AS clean_matches,
+        SUM(CASE WHEN r.mismatch_type IS NOT NULL AND r.mismatch_type != 'CLEAN_MATCH' THEN 1 ELSE 0 END) AS mismatches,
+        SUM(CASE WHEN r.mismatch_type = 'MISSING_IN_2B' THEN 1 ELSE 0 END) AS missing_in_2b,
+        SUM(CASE WHEN r.mismatch_type = 'AMOUNT_MISMATCH' THEN 1 ELSE 0 END) AS amount_mismatches,
+        SUM(CASE WHEN r.mismatch_type = 'TIMING_DIFFERENCE' THEN 1 ELSE 0 END) AS timing_differences,
+        SUM(CASE WHEN r.mismatch_type = 'DUPLICATE_CLAIM' THEN 1 ELSE 0 END) AS duplicate_claims
+      FROM reconciliation_results r
+      WHERE r.tenant = ? AND r.client_gstin = ? AND r.vendor_gstin = ?
+        AND r.import_id IN (SELECT id FROM active_runs)
+        AND (r.filing_period = ? OR json_extract(r.row_json, '$.filing_period') = ?)
+    `).get(tenant, JSON.stringify([client]), tenant, client, vendorGstin, period, period) : db.prepare(`
+      ${ACTIVE_RUNS_CTE}
+      SELECT
+        COUNT(*) AS total_invoices,
+        SUM(CASE WHEN r.mismatch_type = 'CLEAN_MATCH' THEN 1 ELSE 0 END) AS clean_matches,
+        SUM(CASE WHEN r.mismatch_type IS NOT NULL AND r.mismatch_type != 'CLEAN_MATCH' THEN 1 ELSE 0 END) AS mismatches,
+        SUM(CASE WHEN r.mismatch_type = 'MISSING_IN_2B' THEN 1 ELSE 0 END) AS missing_in_2b,
+        SUM(CASE WHEN r.mismatch_type = 'AMOUNT_MISMATCH' THEN 1 ELSE 0 END) AS amount_mismatches,
+        SUM(CASE WHEN r.mismatch_type = 'TIMING_DIFFERENCE' THEN 1 ELSE 0 END) AS timing_differences,
+        SUM(CASE WHEN r.mismatch_type = 'DUPLICATE_CLAIM' THEN 1 ELSE 0 END) AS duplicate_claims
+      FROM reconciliation_results r
+      WHERE r.tenant = ? AND r.client_gstin = ? AND r.vendor_gstin = ?
+        AND r.import_id IN (SELECT id FROM active_runs)
+    `).get(tenant, JSON.stringify([client]), tenant, client, vendorGstin);
+    return {
+      total_invoices: Number(row?.total_invoices) || 0,
+      clean_matches: Number(row?.clean_matches) || 0,
+      mismatches: Number(row?.mismatches) || 0,
+      missing_in_2b: Number(row?.missing_in_2b) || 0,
+      amount_mismatches: Number(row?.amount_mismatches) || 0,
+      timing_differences: Number(row?.timing_differences) || 0,
+      duplicate_claims: Number(row?.duplicate_claims) || 0,
+    };
+  }
+
   function reset() {
     return transaction(() => {
       db.prepare('DELETE FROM intake_receipts WHERE import_id IN (SELECT id FROM imports WHERE tenant = ?)').run(tenant);
@@ -458,7 +501,7 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
 
   return { get, prune, stage, receiveIntake, intakeReceipts, mapping, saveMapping, commit, reconciliationFor, claim, finish,
     mappingApproval, approveMapping, qualityFlags, completedRows, findLocalRow, reconciliationPage, periodInputs, importExceptions, reconciliationSnapshot,
-    qualitySnapshot, reset,
+    qualitySnapshot, vendorPeriodHistory, reset,
     close: () => db.close() };
 }
 

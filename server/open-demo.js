@@ -64,6 +64,27 @@ function createSimulatedMailbox(tenant = OPEN_DEMO_TENANT) {
   };
 }
 
+const DEMO_TOOL_ORDER = [
+  'inspect_outreach',
+  'inspect_statement',
+  'compare_invoice',
+  'get_vendor_history',
+  'get_case_summary',
+  'get_prior_period_status',
+];
+
+async function chooseScriptedDemoTool(allowed) {
+  const nextRead = DEMO_TOOL_ORDER.find(name => allowed.includes(name));
+  if (nextRead) {
+    return { role: 'model', parts: [{ functionCall: { name: nextRead, args: {} } }] };
+  }
+  const terminal = allowed.find(name => name !== 'propose_next_action' && !DEMO_TOOL_ORDER.includes(name));
+  if (allowed.includes('propose_next_action') && terminal) {
+    return { role: 'model', parts: [{ functionCall: { name: 'propose_next_action', args: { action: terminal } } }] };
+  }
+  return { role: 'model', parts: [{ functionCall: { name: allowed[0], args: {} } }] };
+}
+
 module.exports = {
   OPEN_DEMO_TENANT,
   OPEN_DEMO_BANNER,
@@ -75,4 +96,5 @@ module.exports = {
   OPEN_DEMO_USER,
   isOpenAuthMode,
   createSimulatedMailbox,
+  chooseScriptedDemoTool,
 };

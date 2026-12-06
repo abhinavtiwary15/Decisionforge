@@ -446,6 +446,16 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
       if (!clients) return null;
       return store || existsSync(path.join(directory, 'imports.sqlite')) ? getStore().periodInputs(clients, keys, includeResults) : [];
     },
+    vendorHistory(req, client, period, vendorGstin) {
+      if (!req?.auth?.tenant || req.auth.tenant !== tenant || !req.auth.clients?.includes(client)) return null;
+      if (!store && !existsSync(path.join(directory, 'imports.sqlite'))) {
+        return {
+          total_invoices: 0, clean_matches: 0, mismatches: 0,
+          missing_in_2b: 0, amount_mismatches: 0, timing_differences: 0, duplicate_claims: 0,
+        };
+      }
+      return getStore().vendorPeriodHistory(req.auth.tenant, client, period, vendorGstin);
+    },
     reset() {
       if (store || existsSync(path.join(directory, 'imports.sqlite'))) {
         getStore().reset();

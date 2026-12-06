@@ -8,7 +8,7 @@ const { parseCsv, normalizeRows } = require('../pipeline/parseFile');
 const { openImportStore } = require('./import-store');
 const { python } = require('./import-processing');
 const { recordsWithSource, reconciliationSummary } = require('./import-routes');
-const { OPEN_DEMO_TENANT, SEEDED_CSV_CLIENTS, FIXTURE_CLIENTS, createSimulatedMailbox } = require('./open-demo');
+const { OPEN_DEMO_TENANT, SEEDED_CSV_CLIENTS, FIXTURE_CLIENTS, createSimulatedMailbox, chooseScriptedDemoTool } = require('./open-demo');
 
 const ROOT = path.join(__dirname, '..');
 const SEED_PERIOD = '2026-06';
@@ -94,8 +94,9 @@ async function seedCloseScenarios({ dataDir, importDir, caseDir, reviewDir, tena
   const { createApp } = require('./app');
   const app = createApp({
     skipAutoSeed: true,
+    fixturePlanner: true,
     caseMailbox: createSimulatedMailbox(tenant),
-    chooseCaseTool: async allowed => ({ role: 'model', parts: [{ functionCall: { name: allowed[0], args: {} } }] }),
+    chooseCaseTool: chooseScriptedDemoTool,
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');

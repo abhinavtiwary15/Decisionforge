@@ -21,7 +21,7 @@ const snapshot = record => JSON.stringify(fields.filter(field =>
 const outreachTypes = new Set(['MISSING_IN_2B', 'AMOUNT_MISMATCH', 'TIMING_DIFFERENCE']);
 const EVIDENCE_POLL_MS = 300_000;
 
-function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, periodInputs, dataDir, demoMode, mailbox, intake,
+function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, periodInputs, vendorHistory, dataDir, demoMode, mailbox, intake,
   chooseCaseTool, fixturePlanner, now = Date.now }) {
   let db;
   const directory = process.env.DECISIONFORGE_CASE_DIR || path.join(dataDir, 'local-cases');
@@ -426,21 +426,79 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
     return res.json(result);
   }));
 
+  function readPriorPeriodStatus(connection, req, row, invoice) {
+    const invNum = String(invoice?.invoice_number || '').trim().toUpperCase();
+    const vendorGstin = String(invoice?.vendor_gstin || '').trim().toUpperCase();
+    if (!row.filing_period || !invNum || !vendorGstin) {
+      return { prior_cases: 0, open_in_prior_period: false, latest_prior_period: null, latest_status: null };
+    }
+    const prior = connection.prepare(`
+      SELECT c.id, c.filing_period, e.version, e.record,
+        (SELECT MAX(s.evidence_version) FROM case_signoffs s WHERE s.case_id = c.id) AS signed_version
+      FROM cases c
+      JOIN case_evidence e ON e.case_id = c.id AND e.version = (SELECT MAX(version) FROM case_evidence WHERE case_id = c.id)
+      WHERE c.tenant = ? AND c.client_gstin = ? AND c.id != ?
+        AND c.filing_period IS NOT NULL AND c.filing_period < ?
+        AND UPPER(COALESCE(json_extract(e.record, '$.invoice_number'), '')) = ?
+        AND UPPER(COALESCE(json_extract(e.record, '$.vendor_gstin'), '')) = ?
+      ORDER BY c.filing_period DESC, c.created_at DESC
+    `).all(req.auth.tenant, row.client_gstin, row.id, row.filing_period, invNum, vendorGstin);
+    if (!prior.length) {
+      return { prior_cases: 0, open_in_prior_period: false, latest_prior_period: null, latest_status: null };
+    }
+    const statusOf = entry => {
+      const rec = JSON.parse(entry.record);
+      if (!verified(rec)) return 'open';
+      return entry.signed_version === entry.version ? 'closed' : 'awaiting_ca_signoff';
+    };
+    const statuses = prior.map(statusOf);
+    return {
+      prior_cases: prior.length,
+      open_in_prior_period: statuses.some(s => s !== 'closed'),
+      latest_prior_period: prior[0].filing_period,
+      latest_status: statuses[0],
+    };
+  }
+
   async function investigate(req, row, automatic = false) {
-    const version = currentVersion(store(), row.id);
-    const previous = recordedEvidence(store(), row.id, version);
+    const dbConn = store();
+    const version = currentVersion(dbConn, row.id);
+    const previous = recordedEvidence(dbConn, row.id, version);
     const record = await caseInvoice(req, row, previous);
     if (!record && previous.data_source === 'imported_locally') return { localPending: true };
     const invoice = record?.client_gstin === row.client_gstin && filingPeriod(record) === row.filing_period ? record : null;
     const covered = Boolean(invoice && await hasStatement(req, invoice, row.filing_period));
-    const outreach = readOutreach(store(), row.id);
-    const memory = readMemory(store(), req.auth.tenant, row.client_gstin, invoice);
+    const outreach = readOutreach(dbConn, row.id);
+    const memory = readMemory(dbConn, req.auth.tenant, row.client_gstin, invoice);
     const observation = createHash('sha256').update(JSON.stringify([
       invoice && snapshot(invoice), covered, outreachObservation(outreach), memory.playbook?.revision,
     ])).digest('hex');
-    if (latestRun(store(), row.id)?.observed_hash === observation) return responseBody(req, row);
-    const step = await runCaseAgent({ invoice, covered, period: row.filing_period, outreach, memory, choose: chooseCaseTool });
-    if (fixturePlanner && step.source === 'gemini') step.source = 'fixture';
+    if (latestRun(dbConn, row.id)?.observed_hash === observation) return responseBody(req, row);
+    const caseSummary = {
+      evidence_version: version,
+      case_status: verified(previous)
+        ? (dbConn.prepare('SELECT 1 FROM case_signoffs WHERE case_id = ? AND evidence_version = ?').get(row.id, version) ? 'closed' : 'awaiting_ca_signoff')
+        : 'open',
+    };
+    const scopedVendorHistory = vendorHistory && invoice?.vendor_gstin
+      ? (vendorHistory(req, row.client_gstin, row.filing_period, invoice.vendor_gstin) ?? {
+        total_invoices: 0, clean_matches: 0, mismatches: 0,
+        missing_in_2b: 0, amount_mismatches: 0, timing_differences: 0, duplicate_claims: 0,
+      })
+      : { total_invoices: 0, clean_matches: 0, mismatches: 0, missing_in_2b: 0, amount_mismatches: 0, timing_differences: 0, duplicate_claims: 0 };
+    const priorStatus = readPriorPeriodStatus(dbConn, req, row, invoice || previous);
+    const step = await runCaseAgent({
+      invoice, covered, period: row.filing_period, outreach, memory,
+      caseSummary, vendorHistory: scopedVendorHistory, priorPeriodStatus: priorStatus,
+      choose: chooseCaseTool,
+    });
+    if (fixturePlanner) {
+      if (step.source === 'gemini') step.source = 'fixture';
+      step.steps = (step.steps || []).map(entry => ({
+        ...entry,
+        source: entry.source === 'gemini' ? 'scripted' : entry.source,
+      }));
+    }
     if (invoice?.data_source === 'imported_locally') {
       const fresh = await caseInvoice(req, row, invoice);
       if (!fresh || snapshot(fresh) !== snapshot(invoice)) return null;
@@ -453,8 +511,11 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
       if (latestRun(connection, row.id)?.observed_hash !== observation) {
         connection.prepare(`INSERT INTO case_agent_runs (id, case_id, evidence_version, observed_hash, started_at, result)
           VALUES (?, ?, ?, ?, ?, ?)`).run(randomUUID(), row.id, current, observation, now(), JSON.stringify(step));
+        const compactSteps = (step.steps || []).map(({ step: n, tool, args, summary, source: src }) => ({
+          step: n, tool, args, summary, source: src,
+        }));
         recordCaseEvent(connection, row.id, 'investigation_recorded', req.auth.user_id,
-          { action: step.action, source: step.source, evidence_version: current });
+          { action: step.action, source: step.source, evidence_version: current, steps: compactSteps });
       }
       if (['request_statement', 'wait_for_statement', 'request_corrected_source'].includes(step.action)) {
         queueEvidenceCheck(connection, row.id, now() + EVIDENCE_POLL_MS);
