@@ -99,12 +99,16 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   page.setDefaultTimeout(10000);
   const origin = 'http://127.0.0.1:' + server.address().port;
   const apiRequests = [];
+  const intakeApiRequests = [];
   const bundles = [];
   await page.setRequestInterception(true);
   page.on('request', request => {
     const url = new URL(request.url());
     if (url.origin === origin) {
-      if (url.pathname.startsWith('/api/')) apiRequests.push(url.pathname);
+      if (url.pathname.startsWith('/api/')) {
+        apiRequests.push(url.pathname);
+        if (new URL(page.url()).hash.startsWith('#/intake/')) intakeApiRequests.push(url.pathname);
+      }
       if (url.pathname.startsWith('/assets/')) bundles.push(url.pathname);
       return request.continue();
     }
@@ -135,12 +139,15 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   await visit('/');
   await heading(landingHeading);
   await page.waitForNetworkIdle();
+  const { brand } = await import('../../src/brand.mjs');
+  assert.equal(await page.$eval('.landing-header .landing-wordmark', node => node.innerText.trim()), brand.name);
+  assert.equal(await page.$eval('.landing-champagne-trail', node => getComputedStyle(node).display), 'none',
+    'reduced motion should disable the sparkle trail');
   assert.deepEqual(apiRequests, []);
   assert(bundles.some(path => /\/LandingPage-/.test(path)));
   assert(bundles.every(path => !/\/(StaffWorkspace|ClientIntake|ReconciliationScene)-/.test(path)));
   assert.equal(await page.$('.landing-art canvas'), null, 'reduced motion should not create a WebGL canvas');
   await page.waitForFunction(() => document.querySelector('.landing-art-fallback')?.naturalWidth > 0);
-  const { brand } = await import('../../src/brand.mjs');
   const metadata = await page.evaluate(() => ({
     title: document.title,
     description: document.querySelector('meta[name=description]')?.content,
@@ -158,6 +165,8 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
       'og:url': brand.publicUrl,
       'og:image': new URL(brand.logo.socialImage, brand.publicUrl).href,
       'og:image:alt': brand.logo.socialImageAlt,
+      'og:image:width': '1200',
+      'og:image:height': '630',
     },
     icon: brand.logo.favicon,
   });
@@ -166,6 +175,12 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
     await page.waitForFunction(id => location.hash === '#' + id && document.getElementById(id), {}, section);
   }
   await page.click('#guide a[href="/docs"]');
+  await heading('Documentation Centre.');
+  assert.equal(await page.title(), 'Documentation Centre | FinAgent');
+  await page.click('.docs-complete');
+  await heading('Complete Documentation');
+  assert.match(await page.$eval('.docs-reading header p', node => node.textContent), /FinAgent/);
+  await page.goBack();
   await heading('Documentation Centre.');
   assert.deepEqual(apiRequests, []);
   await page.click('.docs-catalogue a[href="/docs/agent-investigation"]');
@@ -183,19 +198,20 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   const launch = await page.waitForSelector('a[href="/sign-in"]');
   assert.equal(await launch?.evaluate(link => link.textContent.trim()), 'Launch Workspace');
   await launch.click();
-  await heading('Sign in to DecisionForge');
+  await heading('Sign in to FinAgent');
   assert.equal(new URL(page.url()).pathname, '/sign-in');
   assert.deepEqual(apiRequests, ['/api/health']);
   const backToLanding = await page.$('main a[href="/"]');
   await backToLanding.click();
   await heading(landingHeading);
-  await traverse('back', 'Sign in to DecisionForge');
+  await traverse('back', 'Sign in to FinAgent');
   t.diagnostic('Public navigation, metadata and return to the sign-in form verified.');
 
   await signIn('invalid-routing-fixture-token', 401);
   await alert('expired or was rejected');
   await signIn(token, 200);
   await heading('GST Reconciliation Console');
+  assert.equal(await page.$eval('.df-topbar .df-brand', node => node.innerText.trim()), brand.name);
   await page.waitForFunction(() => location.hash === '#/dashboard');
   await traverse('back', landingHeading);
   // A restored page can retain intercepted request IDs in Chrome. Wait for the
@@ -226,7 +242,6 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   await heading('GST Reconciliation Console');
 
   const intake = '/?client=fixture#/intake/' + intakeToken;
-  const beforeIntake = apiRequests.length;
   const beforeIntakeBundles = bundles.length;
   await visit(intake);
   await heading('Submit GST documents');
@@ -237,7 +252,7 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   assert.equal(page.url(), origin + intake);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => document.body.innerText.includes('routing-fixture-receipt'));
-  assert(apiRequests.slice(beforeIntake).every(path => path.startsWith('/api/client-intake')));
+  assert(intakeApiRequests.every(path => path.startsWith('/api/client-intake')), JSON.stringify(intakeApiRequests));
   assert.deepEqual(badIntakeHeaders, []);
   assert(bundles.slice(beforeIntakeBundles).every(path => !/\/ReconciliationScene-/.test(path)), 'intake should not load the renderer');
 
@@ -254,10 +269,10 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   await visit('/#/ledger');
   await heading('GST Reconciliation Ledger');
   await page.click('button[aria-label="Sign out"]');
-  await heading('Sign in to DecisionForge');
+  await heading('Sign in to FinAgent');
   assert.equal(await page.evaluate(() => sessionStorage.getItem('decisionforge_session_token')), null);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await heading('Sign in to DecisionForge');
+  await heading('Sign in to FinAgent');
   await signIn(token, 200);
   await heading('GST Reconciliation Ledger');
   assert.equal(new URL(page.url()).hash, '#/ledger');
@@ -270,14 +285,14 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
   });
   await restored;
-  await heading('Sign in to DecisionForge');
+  await heading('Sign in to FinAgent');
   await signIn(token, 200);
   await heading('GST Reconciliation Ledger');
   assert(bundles.slice(beforeStaffBundles).every(path => !/\/ReconciliationScene-/.test(path)), 'staff routes should not load the renderer');
 
   allowStaff = false;
   await page.evaluate(() => { location.hash = '#/risk'; });
-  await heading('Sign in to DecisionForge');
+  await heading('Sign in to FinAgent');
   await alert('expired or was rejected');
   assert.equal(new URL(page.url()).hash, '#/risk');
   assert.equal(await page.evaluate(() => sessionStorage.getItem('decisionforge_session_token')), null);
@@ -299,4 +314,30 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   await page.waitForFunction(() => location.hash === '#workflow' && !document.querySelector('#landing-navigation').offsetWidth);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   assert.equal(apiRequests.length, beforeMobile);
+
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+  await page.setViewport({ width: 1280, height: 900 });
+  await visit('/');
+  await heading(landingHeading);
+  assert.equal(await page.$eval('.landing-champagne-trail', node => getComputedStyle(node).display), 'block');
+  const pointerTrail = await page.evaluate(() => {
+    const canvas = document.querySelector('.landing-champagne-trail');
+    const context = canvas.getContext('2d');
+    window.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'touch', clientX: 240, clientY: 280 }));
+    return context.getImageData(0, 0, canvas.width, canvas.height).data.some((value, index) => index % 4 === 3 && value > 0);
+  });
+  assert.equal(pointerTrail, false, 'touch pointer events should not draw sparkle particles');
+  await page.mouse.move(240, 280);
+  await page.mouse.move(330, 280, { steps: 8 });
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector('.landing-champagne-trail');
+    return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+      .some((value, index) => index % 4 === 3 && value > 0);
+  });
+  const mouseTrail = await page.evaluate(() => {
+    const canvas = document.querySelector('.landing-champagne-trail');
+    return canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data
+      .some((value, index) => index % 4 === 3 && value > 0);
+  });
+  assert.equal(mouseTrail, true, 'normal mouse movement should produce visible particles');
 });

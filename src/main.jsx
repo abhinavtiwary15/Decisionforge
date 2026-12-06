@@ -1,12 +1,30 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import RootRoute from './RootRoute.jsx'
+import { brand } from './brand.mjs'
 import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import '@fontsource/ibm-plex-mono/latin-600.css'
 import '@fontsource/ibm-plex-mono/latin-400-italic.css'
 import './index.css'
 import './theme.css'
+
+document.title = brand.browserTitle
+document.querySelector('link[rel="icon"]')?.setAttribute('href', brand.logo.favicon)
+const socialImage = new URL(brand.logo.socialImage, brand.publicUrl).href
+for (const [selector, value] of [
+  ['meta[name="description"]', brand.description],
+  ['meta[property="og:site_name"]', brand.name],
+  ['meta[property="og:title"]', brand.browserTitle],
+  ['meta[property="og:description"]', brand.description],
+  ['meta[property="og:url"]', brand.publicUrl],
+  ['meta[property="og:image"]', socialImage],
+  ['meta[property="og:image:alt"]', brand.logo.socialImageAlt],
+  ['meta[name="twitter:title"]', brand.browserTitle],
+  ['meta[name="twitter:description"]', brand.description],
+  ['meta[name="twitter:image"]', socialImage],
+  ['meta[name="twitter:image:alt"]', brand.logo.socialImageAlt],
+]) document.querySelector(selector)?.setAttribute('content', value)
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

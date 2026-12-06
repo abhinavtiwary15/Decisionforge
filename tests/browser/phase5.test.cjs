@@ -201,7 +201,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   }
 
   await page.goto(url + '#/ledger');
-  await visible('Sign in to DecisionForge');
+  await visible('Sign in to FinAgent');
   await page.type('[type=password]', 'browser-test-token');
   await page.click('button[type=submit], form button');
   await visible('IN-25');
@@ -484,7 +484,7 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   await page.goto(url + '?client=fixture#/intake/' + 'x'.repeat(43));
   await visible('Submit GST documents');
   await visible('Received · Receipt fixture-receipt');
-  assert.equal(await page.evaluate(() => document.body.innerText.includes('Sign in to DecisionForge')), false);
+  assert.equal(await page.evaluate(() => document.body.innerText.includes('Sign in to FinAgent')), false);
   console.log('Chrome client upload page rendered the scoped receipt without a firm session.');
   console.log('Browser Chrome downloads:', csv.length, 'CSV bytes,', pdf.length, 'PDF bytes and embedded font');
 });
@@ -575,7 +575,7 @@ test('F-048 demo mode skips unavailable endpoints with calm states and zero cons
   };
 
   await page.goto(origin + '/#/dashboard');
-  await visible('Sign in to DecisionForge');
+  await visible('Sign in to FinAgent');
   await page.type('[type=password]', token);
   await page.click('button[type=submit], form button');
   await visible('DEMO DATA');

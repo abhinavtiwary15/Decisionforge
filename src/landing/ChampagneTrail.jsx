@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 
 const eligiblePointer = '(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)';
-const lifetime = 390;
-const capacity = 38;
+const lifetime = 515;
+const capacity = 50;
 
 export default function ChampagneTrail() {
   const canvasRef = useRef(null);
@@ -47,14 +47,18 @@ export default function ChampagneTrail() {
           particles.splice(index, 1);
           continue;
         }
-        const opacity = (1 - age) ** 2 * particle.opacity;
+        const shimmer = 0.82 + 0.18 * ((Math.sin(now / 150 + particle.phase) + 1) / 2);
+        const opacity = (1 - age) ** 2 * particle.opacity * shimmer;
         const x = particle.x + particle.drift * age;
         const y = particle.y + 6 * age;
-        context.fillStyle = 'rgba(231, 206, 153,' + opacity + ')';
+        context.fillStyle = 'rgba(25, 28, 26,' + opacity * 0.24 + ')';
+        context.fillRect(x - .35, y - .35, particle.size + .7, particle.size + .7);
+        context.fillStyle = 'rgba(179, 154, 101,' + opacity + ')';
         context.fillRect(x, y, particle.size, particle.size);
         if (particle.glint) {
-          context.fillStyle = 'rgba(250, 229, 186,' + opacity * 0.42 + ')';
-          context.fillRect(x - 1, y + .4, particle.size + 2, .55);
+          context.fillStyle = 'rgba(252, 251, 248,' + opacity * 0.7 + ')';
+          context.fillRect(x + particle.size * .3, y + particle.size * .3, .65, .65);
+          context.fillRect(x - .8, y + particle.size * .5, particle.size + 1.6, .45);
         }
       }
       if (particles.length) frame = requestAnimationFrame(draw);
@@ -64,7 +68,7 @@ export default function ChampagneTrail() {
       if (!media.matches || document.hidden || event.pointerType !== 'mouse') return;
       const { clientX: x, clientY: y } = event;
       const now = performance.now();
-      if (lastParticle && (now - lastParticle.time < 25 || Math.hypot(x - lastParticle.x, y - lastParticle.y) < 9)) return;
+      if (lastParticle && (now - lastParticle.time < 20 || Math.hypot(x - lastParticle.x, y - lastParticle.y) < 7)) return;
       lastParticle = { x, y, time: now };
       if (particles.length === capacity) particles.shift();
       particles.push({
@@ -72,9 +76,10 @@ export default function ChampagneTrail() {
         y: y + (Math.random() - .5) * 6,
         time: now,
         drift: (Math.random() - .5) * 5,
-        size: .8 + Math.random() * 1.15,
-        opacity: .19 + Math.random() * .25,
-        glint: Math.random() < .21,
+        size: 1.05 + Math.random() * 1.52,
+        opacity: .3 + Math.random() * .43,
+        phase: Math.random() * Math.PI * 2,
+        glint: Math.random() < .28,
       });
       if (!frame) frame = requestAnimationFrame(draw);
     }

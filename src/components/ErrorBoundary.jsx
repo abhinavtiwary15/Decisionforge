@@ -8,7 +8,7 @@ export class ErrorBoundary extends React.Component {
   }
 
   componentDidCatch(error, errorInfo) {
-    console.error('[DecisionForge Error Boundary caught]', error, errorInfo);
+    console.error('[FinAgent Error Boundary caught]', error, errorInfo);
     this.setState({ errorInfo });
   }
 

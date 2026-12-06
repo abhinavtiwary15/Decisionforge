@@ -125,7 +125,7 @@ function LocalReports({ context, sourceControl }) {
       const snapshot = requireSnapshot(await api.getExportSnapshot({ type, source: 'local', client_gstin: client }, signal));
       const pdf = await renderReport({ type, client, profile: context.profile, data: snapshot.data, snapshot }, signal);
       if (!signal.aborted) {
-        downloadFile(pdf, `DecisionForge_local_${type}.pdf`);
+        downloadFile(pdf, `FinAgent_local_${type}.pdf`);
         setFeedback(null);
       }
     } catch (error) {
@@ -282,7 +282,7 @@ function CloudReports({ sourceControl }) {
         data: snapshot.data, snapshot }, signal);
       if (signal.aborted) return;
       const date = new Date().toISOString().slice(0, 10);
-      downloadFile(pdf, `DecisionForge_${reportType}_${selectedClient || 'ALL'}_${date}.pdf`);
+      downloadFile(pdf, `FinAgent_${reportType}_${selectedClient || 'ALL'}_${date}.pdf`);
       store('success');
     } catch (error) {
       if (!signal.aborted) store('error', error.message || 'Unknown error');

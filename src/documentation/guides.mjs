@@ -1,10 +1,10 @@
 // Guide text serves the individual pages, complete guide and both search entry points.
 export const guides = [
   {
-    id: 'getting-started', title: 'Getting Started', description: 'What DecisionForge reconciles and how to open the synthetic workspace.',
+    id: 'getting-started', title: 'Getting Started', description: 'What FinAgent reconciles and how to open the synthetic workspace.',
     sections: [
       { id: 'purpose', title: 'Who it is for', paragraphs: [
-        'DecisionForge helps chartered accountants, associates and financial audit teams reconcile a Purchase Register against GSTR-2B, review discrepancies and account for input tax credit (ITC) exposure before closing a filing period.',
+        'FinAgent helps chartered accountants, associates and financial audit teams reconcile a Purchase Register against GSTR-2B, review discrepancies and account for input tax credit (ITC) exposure before closing a filing period.',
         'Start with the Dashboard for scope and exposure, check individual records in the Ledger, and use the Firm Close Board to review filing-period coverage, assignments and evidence. The Invoice Case records discrepancies, investigation findings, approval and sign-off.',
       ] },
       { id: 'launch', title: 'Launch the synthetic workspace', paragraphs: [

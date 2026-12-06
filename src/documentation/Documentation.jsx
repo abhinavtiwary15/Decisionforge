@@ -66,7 +66,7 @@ function DocsHome() {
   return <div className="docs-home">
     <header className="docs-hero">
       <h1>Documentation <em>Centre.</em></h1>
-      <p>Guides for reconciling GST records, reviewing evidence, running the synthetic demo and setting up a DecisionForge workspace.</p>
+      <p>Guides for reconciling GST records, reviewing evidence, running the synthetic demo and setting up a FinAgent workspace.</p>
       <DocumentationSearch />
     </header>
     <a className="docs-complete" href={documentationPath('complete')}>
@@ -110,7 +110,7 @@ function GuideView({ current, guide, complete }) {
     <article className="docs-reading">
       <a className="docs-text-link" href={documentationPath()}><ArrowLeft size={16} aria-hidden="true" /> All guides</a>
       <header><h1>{complete ? 'Complete Documentation' : guide.title}</h1>
-        <p>{complete ? 'All ten DecisionForge guides in a single reference.' : guide.description}</p></header>
+        <p>{complete ? 'All ten FinAgent guides in a single reference.' : guide.description}</p></header>
       {shown.map(item => complete ? <section className="docs-full-guide" key={item.id} id={item.id} tabIndex={-1}>
         <h2>{item.title}</h2>
         <GuideSections guide={item} complete />

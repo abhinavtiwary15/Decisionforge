@@ -1,4 +1,4 @@
-name: DecisionForge checks
+name: FinAgent checks
 on:
   push:
   pull_request:

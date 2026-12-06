@@ -1,4 +1,4 @@
-# DecisionForge decisions
+# FinAgent decisions
 
 ## Phase 1 · Data provenance
 

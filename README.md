@@ -1,6 +1,6 @@
-# DecisionForge
+# FinAgent
 
-DecisionForge reconciles Purchase Register invoices with GSTR-2B, flags data-quality issues, and groups input tax credit exposure by risk. The React and Tailwind UI uses Vite. Local Express and the Vercel function share `server/app.js`. The Python pipeline handles ingestion and standalone reconciliation.
+FinAgent reconciles Purchase Register invoices with GSTR-2B, flags data-quality issues, and groups input tax credit exposure by risk. The React and Tailwind UI uses Vite. Local Express and the Vercel function share `server/app.js`. The Python pipeline handles ingestion and standalone reconciliation.
 
 ## Current capabilities & verification status
 

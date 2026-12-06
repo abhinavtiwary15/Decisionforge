@@ -41,7 +41,7 @@ export default function ClosePackPanel({ period, onSigned, canManage, onAssign }
         if (request.signal.aborted) return;
         if (result.error) throw new Error(result.error);
         if (!result.data) throw new Error('The signed close pack could not be loaded.');
-        const filename = `decisionforge-close-${period.filing_period}-v${action}`;
+        const filename = `FinAgent-close-${period.filing_period}-v${action}`;
         if (format === 'pdf') {
           const { renderSignedClosePack } = await import('../close-pack-pdf.mjs');
           const pdf = await renderSignedClosePack(result.data, request.signal);

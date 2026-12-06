@@ -63,7 +63,7 @@ async function backupLocalState(destination, env = process.env, now = new Date()
     }
     manifest.files.push({ path: relative, sha256: await checksum(target) });
   }
-  if (!manifest.files.length) throw new Error('No local DecisionForge state was found.');
+  if (!manifest.files.length) throw new Error('No local FinAgent state was found.');
   await writeFile(path.join(out, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   return manifest;
 }

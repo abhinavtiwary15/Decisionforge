@@ -86,7 +86,7 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
       await page.addStyleTag({ content: '.material-symbols-outlined { visibility: hidden; max-width: 24px; overflow: hidden }' });
       recording = await page.screencast({ path: process.env.DF_AGENT_DEMO_RECORDING, format: 'mp4', fps: 24 });
     }
-    await caption('DecisionForge gives a CA firm one board for each client’s GST close and its blockers.');
+    await caption('FinAgent gives a CA firm one board for each client’s GST close and its blockers.');
     await click('Open supplier case');
     await visible('Scripted fixture planner');
     await visible('CA approval required');

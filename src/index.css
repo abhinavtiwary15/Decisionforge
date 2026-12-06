@@ -290,13 +290,19 @@ nav :where(button, a):focus-visible {
 .df-brand-geometry::before, .df-brand-geometry::after {
   content: '';
   position: absolute;
-  width: 41%;
-  height: 38%;
+  width: 52%;
+  height: 64%;
   background: var(--color-paper);
-  clip-path: polygon(0 24%, 24% 0, 100% 0, 100% 22%, 34% 22%, 22% 34%, 22% 100%, 0 100%);
-  inset: 23% auto auto 24%;
+  clip-path: polygon(0 0, 100% 0, 100% 18%, 30% 18%, 30% 43%, 82% 43%, 82% 61%, 30% 61%, 30% 100%, 0 100%);
+  inset: 18% auto auto 22%;
 }
-.df-brand-geometry::after { inset: auto 24% 23% auto; transform: rotate(180deg); background: var(--df-focus-dark); }
+.df-brand-geometry::after {
+  width: 13%;
+  height: 13%;
+  inset: auto 19% 18% auto;
+  transform: rotate(45deg);
+  background: var(--color-champagne-light);
+}
 .df-topbar-context { min-width: 0; display: flex; align-items: center; gap: .6rem; border-inline-start: 1px solid #404A41; padding-inline-start: clamp(.8rem, 2vw, 1.75rem); }
 .df-current-page, .df-preparer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .df-current-page { color: #D2D9CB; font-weight: 600; font-size: .875rem; }

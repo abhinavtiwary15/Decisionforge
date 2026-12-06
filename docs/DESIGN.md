@@ -1,4 +1,4 @@
-﻿# DecisionForge visual system
+# FinAgent visual system
 
 The landing and workspace share the semantic tokens in src/index.css.
 
@@ -23,7 +23,7 @@ The workspace uses a light content canvas and a dark navigation shell. Below 102
 
 ## Public landing and branding
 
-src/brand.mjs owns the public name, positioning, metadata and asset references. The landing, sign-in and workspace share the geometric mark.
+src/brand.mjs owns the FinAgent name, positioning, metadata and asset references. The landing, sign-in and workspace share the geometric F mark.
 
 The public page contains static illustrative synthetic data. GSAP maps native scrolling to the sculpture poses, draws the page-length SVG filament and reveals sections. Mobile, reduced-motion and browsers without WebGL use the locally served WebP; the sculpture bundle loads separately on supported desktop and tablet layouts. The product and investigation previews require no session or API calls.
 

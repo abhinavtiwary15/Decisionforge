@@ -1,6 +1,6 @@
-# DecisionForge agent evaluation
+# FinAgent agent evaluation
 
-DecisionForge investigates a missing GST invoice, prepares supplier outreach for human approval, and rechecks the filing-period evidence before a CA closes the case. The same workflow appears on the firm's close board and in its signed working paper.
+FinAgent investigates a missing GST invoice, prepares supplier outreach for human approval, and rechecks the filing-period evidence before a CA closes the case. The same workflow appears on the firm's close board and in its signed working paper.
 
 ## Repeat the synthetic checks
 

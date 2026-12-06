@@ -1,11 +1,11 @@
-const name = 'DecisionForge';
+const name = 'FinAgent';
 const category = 'GST reconciliation & audit';
 const tagline = 'Financial intelligence, reconciled';
 const description = 'Reconcile purchase registers against GSTR-2B, investigate exceptions, and resolve discrepancies with evidence.';
 
 export const brand = {
   name,
-  shortName: 'DF',
+  shortName: 'FA',
   category,
   tagline,
   description,
@@ -15,6 +15,6 @@ export const brand = {
   logo: {
     favicon: '/favicon.png',
     socialImage: '/decisionforge-social.png',
-    socialImageAlt: `${name} GST input tax credit reconciliation`,
+    socialImageAlt: `${name} financial reconciliation workspace`,
   },
 };

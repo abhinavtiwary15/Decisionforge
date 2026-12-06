@@ -219,7 +219,7 @@ function registerClosePackRoutes(routes, { handler, transaction, openPeriod, per
         FROM close_packs WHERE period_id = ? AND version = ?`).get(period.id, Number(req.params.version));
     });
     if (!result) return missing(res);
-    res.attachment('decisionforge-close-' + req.params.id + '-v' + result.version + '.json');
+    res.attachment('FinAgent-close-' + req.params.id + '-v' + result.version + '.json');
     return res.json({ ...result, payload: JSON.parse(result.payload) });
   }));
 }

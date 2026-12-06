@@ -38,7 +38,7 @@ export default function ReconciliationLedger({ initialSearch = '', setCurrentPag
     setExportResult({ filterKey, busy: true });
     try {
       const snapshot = requireSnapshot(await api.getExportSnapshot({ ...filters, type: 'ledger' }, controller.signal));
-      if (!controller.signal.aborted) downloadCsv(ledgerCsv(snapshot.data.rows, snapshot), 'DecisionForge_Ledger.csv');
+      if (!controller.signal.aborted) downloadCsv(ledgerCsv(snapshot.data.rows, snapshot), 'FinAgent_Ledger.csv');
     } catch (error) {
       if (!controller.signal.aborted) setExportResult({ filterKey, error: error.message });
     } finally {
