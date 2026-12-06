@@ -158,7 +158,7 @@ export default function Documentation({ current, hash }) {
     </main>
     <footer className="docs-footer">
       <a href={documentationPath()}>Documentation</a>
-      <a href={brand.repositoryUrl}>GitHub repository <ArrowUpRight size={15} aria-hidden="true" /></a>
+      <a href="https://github.com/Kriti-here/FinAgent">GitHub repository <ArrowUpRight size={15} aria-hidden="true" /></a>
     </footer>
   </div>;
 }
