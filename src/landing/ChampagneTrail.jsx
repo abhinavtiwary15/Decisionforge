@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
-const eligiblePointer = '(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)';
+const motionQuery = '(prefers-reduced-motion: no-preference)';
+const coarseQuery = '(pointer: coarse)';
 const lifetime = 515;
 const capacity = 50;
 
@@ -8,7 +9,9 @@ export default function ChampagneTrail() {
   const canvasRef = useRef(null);
 
   useEffect(() => {
-    const media = window.matchMedia(eligiblePointer);
+    const motionMedia = window.matchMedia(motionQuery);
+    const coarseMedia = window.matchMedia(coarseQuery);
+    const eligible = () => motionMedia.matches && !coarseMedia.matches;
     const canvas = canvasRef.current;
     const context = canvas.getContext('2d');
     if (!context) return;
@@ -27,7 +30,7 @@ export default function ChampagneTrail() {
     }
 
     function resize() {
-      if (!media.matches) return;
+      if (!eligible()) return;
       clear();
       const scale = Math.min(devicePixelRatio || 1, 1.5);
       width = innerWidth;
@@ -65,7 +68,7 @@ export default function ChampagneTrail() {
     }
 
     function follow(event) {
-      if (!media.matches || document.hidden || event.pointerType !== 'mouse') return;
+      if (!eligible() || document.hidden || event.pointerType !== 'mouse') return;
       const { clientX: x, clientY: y } = event;
       const now = performance.now();
       if (lastParticle && (now - lastParticle.time < 20 || Math.hypot(x - lastParticle.x, y - lastParticle.y) < 7)) return;
@@ -85,18 +88,20 @@ export default function ChampagneTrail() {
     }
 
     function update() {
-      if (!media.matches || document.hidden) clear();
+      if (!eligible() || document.hidden) clear();
       else resize();
     }
 
-    media.addEventListener('change', update);
+    motionMedia.addEventListener('change', update);
+    coarseMedia.addEventListener('change', update);
     document.addEventListener('visibilitychange', update);
     window.addEventListener('resize', resize);
     window.addEventListener('pointermove', follow, { passive: true });
     update();
     return () => {
       clear();
-      media.removeEventListener('change', update);
+      motionMedia.removeEventListener('change', update);
+      coarseMedia.removeEventListener('change', update);
       document.removeEventListener('visibilitychange', update);
       window.removeEventListener('resize', resize);
       window.removeEventListener('pointermove', follow);

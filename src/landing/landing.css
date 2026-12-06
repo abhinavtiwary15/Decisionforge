@@ -376,6 +376,9 @@
   z-index: 10;
   pointer-events: none;
 }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) {
   .landing-champagne-trail { display: block; }
+}
+@media (pointer: coarse) {
+  .landing-champagne-trail { display: none; }
 }
