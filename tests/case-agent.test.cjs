@@ -61,7 +61,7 @@ test('mailbox state is available as a verified tool result without mail identifi
     choose: async (allowed, contents, timeout) => {
       const name = names[calls.length];
       assert.ok(allowed.includes(name));
-      assert.ok(timeout > 0 && timeout <= 4000);
+      assert.ok(timeout > 0 && timeout <= 8000);
       calls.push(structuredClone(contents));
       return { role: 'model', parts: [{ functionCall: { name, args: {} } }] };
     },
@@ -92,7 +92,7 @@ test('a tool call with array arguments falls back to rules', async () => {
 });
 
 test('the outreach tool shares the investigation deadline with the other tools', async t => {
-  const times = [0, 100, 4300, 8400, 12001];
+  const times = [0, 100, 11000, 22100, 30001];
   t.mock.method(performance, 'now', () => times.shift());
   const timeouts = [];
   const result = await runCaseAgent({
@@ -103,7 +103,7 @@ test('the outreach tool shares the investigation deadline with the other tools',
       return { role: 'model', parts: [{ functionCall: { name: allowed[0], args: {} } }] };
     },
   });
-  assert.deepEqual(timeouts, [4000, 4000, 3600]);
+  assert.deepEqual(timeouts, [8000, 8000, 7900]);
   assert.equal(result.source, 'rules');
   assert.equal(result.action, 'wait_for_statement');
 });

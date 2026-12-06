@@ -38,8 +38,8 @@ const toolDescriptions = {
 };
 const supplierCases = new Set(['MISSING_IN_2B', 'AMOUNT_MISMATCH', 'TIMING_DIFFERENCE']);
 const deliveryStates = new Set(['queued', 'sending', 'sent', 'canceled', 'needs_review']);
-const MAX_TOOL_TIMEOUT_MS = 4000;
-const PLANNING_DEADLINE_MS = 12000;
+const MAX_TOOL_TIMEOUT_MS = 8000;
+const PLANNING_DEADLINE_MS = 30000;
 
 function declarationFor(name, allowedRecommendations) {
   if (name === 'propose_next_action') {
