@@ -461,4 +461,4 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
   };
 }
 
-module.exports = { registerImportRoutes };
+module.exports = { registerImportRoutes, recordsWithSource, reconciliationSummary };

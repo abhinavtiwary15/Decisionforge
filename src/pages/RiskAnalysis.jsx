@@ -10,7 +10,9 @@ export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
 
   const clients = contextData.clients || [];
   const benchmarkData = contextData.benchmark || [];
-  const recon = useScopedData('risk-overview', signal => api.getReconciliation({ limit: 100 }, signal));
+  const preferredSource = contextData.bigqueryAvailable ? undefined : 'local';
+  const recon = useScopedData(JSON.stringify(['risk-overview', preferredSource]),
+    signal => api.getReconciliation({ limit: 100, source: preferredSource }, signal));
   const reconciliationData = recon.data?.data || [];
   const loading = !contextData.prefetchDone || recon.loading;
   const fetchErrors = [recon.error].filter(Boolean);

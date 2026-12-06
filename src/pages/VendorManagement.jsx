@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
 import { useScopedData } from '../useScopedData';
+import { useAppData } from '../AppDataContext';
 import { SkeletonStatStrip, SkeletonTable } from '../components/Skeleton';
 
 // Derive compliance tier from match_rate (same thresholds as before).
@@ -11,9 +12,11 @@ function getTier(matchRate) {
 }
 
 export default function VendorManagement() {
+  const { bigqueryAvailable } = useAppData();
+  const preferredSource = bigqueryAvailable === false ? 'local' : undefined;
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
-  const result = useScopedData('vendors', signal => api.getVendorSummary('', signal));
+  const result = useScopedData(preferredSource || 'default', signal => api.getVendorSummary('', signal, preferredSource));
   const loading = result.loading;
   const fetchError = result.error;
   const vendorRegistry = (result.data || []).map(vendor => ({

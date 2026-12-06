@@ -22,6 +22,7 @@
     "test:agent": "node --test tests/agent-close-e2e.test.cjs",
     "test:pilot": "node --test tests/pilot-deployment.cjs",
     "pilot:scorecard": "node scripts/pilot-scorecard.cjs",
+    "seed:demo": "node scripts/seed-demo.cjs",
     "demo:agent": "node scripts/agent-demo.cjs",
     "test:demo": "node --test tests/browser/agent-demo.cjs",
     "screenshots": "node scripts/screenshot_pages.js"

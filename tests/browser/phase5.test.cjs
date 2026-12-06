@@ -525,3 +525,151 @@ test('F-048 demo mode skips unavailable endpoints with calm states and zero cons
   assert.equal(requestedPaths.some(p => p.includes('/api/reconciliation/review')), false);
   console.log('Demo browser F-048 passed across all routes with zero console errors.');
 });
+
+test('Phase B open mode without BigQuery seeds real data on every screen with zero console errors and zero 4xx/5xx', { timeout: 60000 }, async t => {
+  const { createApp } = require('../../server/app');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-open-seeded-browser-'));
+  const prior = {
+    AUTH_MODE: process.env.AUTH_MODE,
+    ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON,
+    DEMO_MODE: process.env.DEMO_MODE,
+    VERCEL: process.env.VERCEL,
+    BIGQUERY_PROJECT_ID: process.env.BIGQUERY_PROJECT_ID,
+    BIGQUERY_CREDENTIALS: process.env.BIGQUERY_CREDENTIALS,
+    DECISIONFORGE_SERVE_WEB: process.env.DECISIONFORGE_SERVE_WEB,
+    DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+    DECISIONFORGE_IMPORT_DIR: process.env.DECISIONFORGE_IMPORT_DIR,
+    DECISIONFORGE_CASE_DIR: process.env.DECISIONFORGE_CASE_DIR,
+    DECISIONFORGE_REVIEW_DIR: process.env.DECISIONFORGE_REVIEW_DIR,
+    DECISIONFORGE_TENANT: process.env.DECISIONFORGE_TENANT,
+  };
+  Object.assign(process.env, {
+    AUTH_MODE: 'open',
+    ACCESS_USERS_JSON: '',
+    DEMO_MODE: 'false',
+    VERCEL: '',
+    BIGQUERY_PROJECT_ID: '',
+    BIGQUERY_CREDENTIALS: '',
+    DECISIONFORGE_SERVE_WEB: 'true',
+    DECISIONFORGE_DATA_DIR: dir,
+    DECISIONFORGE_IMPORT_DIR: path.join(dir, 'imports'),
+    DECISIONFORGE_CASE_DIR: path.join(dir, 'cases'),
+    DECISIONFORGE_REVIEW_DIR: path.join(dir, 'reviews'),
+    DECISIONFORGE_TENANT: 'public-demo',
+  });
+
+  const app = createApp();
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+    app.locals.close?.();
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const browser = await puppeteer.launch({
+    executablePath: process.env.CHROME_PATH || (process.platform === 'win32'
+      ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : '/usr/bin/google-chrome'),
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  t.after(() => page.close().catch(() => {}));
+  await page.setViewport({ width: 1280, height: 900 });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  await page.setRequestInterception(true);
+  page.on('request', request => {
+    const reqUrl = request.url();
+    if (reqUrl.startsWith(origin)) return request.continue();
+    if (reqUrl.startsWith('https://fonts.googleapis.com/')) {
+      return request.respond({ status: 200, contentType: 'text/css', body: '' });
+    }
+    return request.abort();
+  });
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const badResponses = [];
+  page.on('console', msg => { if (msg.type() === 'error') consoleErrors.push(msg.text()); });
+  page.on('pageerror', error => pageErrors.push(error.message));
+  page.on('response', res => {
+    if (res.status() >= 400) badResponses.push(`${res.status()} ${new URL(res.url()).pathname}`);
+  });
+
+  const visible = async text => {
+    try {
+      await page.waitForFunction(value =>
+        document.body.innerText.toLowerCase().includes(value.toLowerCase()), { timeout: 12000 }, text);
+    } catch (error) {
+      throw new Error('Waiting for ' + text + ' at ' + await page.evaluate(() => location.hash) + ': ' +
+        await page.evaluate(() => document.body.innerText.slice(-1500)), { cause: error });
+    }
+  };
+
+  await page.goto(origin + '/#/dashboard');
+  await visible('Public demo. Synthetic data only. Do not upload real client records.');
+  await visible('GST Reconciliation Console');
+  await visible('All Clients (22)');
+
+  // Risk Analysis
+  await page.evaluate(() => { location.hash = '#/risk'; });
+  await visible('Ranked Client ITC Exposure');
+  await page.waitForFunction(() => document.querySelectorAll('table tbody tr').length >= 10);
+
+  // Reconciliation Ledger — BigQuery option hidden, defaulted to local, real seeded rows
+  await page.evaluate(() => { location.hash = '#/ledger'; });
+  await visible('GST Reconciliation Ledger');
+  await page.waitForFunction(() => document.querySelectorAll('table tbody tr').length >= 10);
+  const ledgerSourceOptions = await page.$$eval('select option', opts =>
+    opts.map(opt => opt.value).filter(v => v === 'bigquery' || v === 'local'));
+  assert.deepEqual(ledgerSourceOptions, ['local']);
+
+  // Mismatch Review
+  await page.evaluate(() => { location.hash = '#/mismatch'; });
+  await visible('Mismatch Detection & Review');
+  await visible('Case 1 of');
+
+  // Vendor Management
+  await page.evaluate(() => { location.hash = '#/vendor'; });
+  await visible('Vendor Compliance Registry');
+  await page.waitForFunction(() => document.querySelectorAll('table tbody tr').length >= 10);
+
+  // Reports & Analytics — BigQuery option hidden, defaulted to local
+  await page.evaluate(() => { location.hash = '#/reports'; });
+  await visible('Reports & Analytics · Imported locally');
+  const reportsSourceOptions = await page.$$eval('select option', opts =>
+    opts.map(opt => opt.value).filter(v => v === 'bigquery' || v === 'local'));
+  assert.deepEqual(reportsSourceOptions, ['local']);
+
+  // Firm Close Board — 3 scripted agent scenarios present
+  await page.evaluate(() => { location.hash = '#/close'; });
+  await visible('Missing GSTR-2B statement');
+  await visible('Internal preparer review');
+  await visible('Vendor follow-up needs approval');
+
+  // Quarantine — real exception row present
+  await page.evaluate(() => { location.hash = '#/quarantine'; });
+  await visible('Statement header lacked recipient GSTIN');
+
+  // Upload screen
+  await page.evaluate(() => { location.hash = '#/upload'; });
+  await visible('Import Purchase Register or GSTR-2B');
+
+  // Open an existing close-board invoice case cleanly
+  const board = await (await fetch(origin + '/api/close-periods')).json();
+  const targetCase = board.data.flatMap(p => p.cases).find(c => c.blocker === 'Vendor follow-up needs approval');
+  assert.ok(targetCase);
+  await page.evaluate(id => { location.hash = '#/invoice/' + id; }, targetCase.reconciliation_id);
+  await visible('Prepare vendor outreach for approval');
+
+  assert.deepEqual(badResponses, [], `Unexpected HTTP >= 400 responses: ${badResponses.join(', ')}`);
+  assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
+  assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join('; ')}`);
+  console.log('Phase B Chrome browser verified real seeded rows on every screen with zero errors or 4xx/5xx.');
+});

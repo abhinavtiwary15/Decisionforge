@@ -41,16 +41,18 @@ function CustomTooltip({ active, payload, label, currency }) {
 // ─── Main Component ──────────────────────────────────────────────────────────
 export default function ReportsAnalytics() {
   const context = useAppData();
-  const [dataSource, setDataSource] = useState('bigquery');
+  const bigqueryAvailable = context.bigqueryAvailable !== false;
+  const [dataSource, setDataSource] = useState(bigqueryAvailable ? 'bigquery' : 'local');
+  const activeSource = bigqueryAvailable ? dataSource : 'local';
   return <>
     {context.session.imports_enabled && <label className="block mb-4">
       <span className="label-caps">Reports source</span>
-      <select className="ml-2 bg-paper border border-ink/35 p-1" value={dataSource} onChange={event => setDataSource(event.target.value)}>
-        <option value="bigquery">BigQuery</option>
+      <select className="ml-2 bg-paper border border-ink/35 p-1" value={activeSource} onChange={event => setDataSource(event.target.value)}>
+        {bigqueryAvailable && <option value="bigquery">BigQuery</option>}
         <option value="local">Imported locally</option>
       </select>
     </label>}
-    {dataSource === 'local' ? <LocalReports context={context} /> : <CloudReports />}
+    {activeSource === 'local' ? <LocalReports context={context} /> : <CloudReports />}
   </>;
 }
 

@@ -200,7 +200,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
             <label className="block border border-dashed border-ink/25 p-3"
               onDragOver={event => event.preventDefault()}
               onDrop={event => { event.preventDefault(); setFile(event.dataTransfer.files[0] || null); }}>
-              Choose or drop a file, up to 4 MiB
+              Choose or drop a file, up to {context.session.mode === 'open' ? '1 MiB' : '4 MiB'}
               <input key={kind} className={inputClass} type="file" accept={kind === 'pr' ? '.csv,.xlsx,.xls' : '.json,.xlsx,.xls'}
                 onChange={event => setFile(event.target.files[0] || null)} />
             </label>

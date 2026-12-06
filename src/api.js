@@ -64,7 +64,13 @@ function apiPost(url, body, isFormData = false, signal) {
   });
 }
 
-const clientQuery = client => client ? `?client_gstin=${encodeURIComponent(client)}` : '';
+const scopedQuery = (client, source) => {
+  const q = new URLSearchParams();
+  if (client) q.set('client_gstin', client);
+  if (source) q.set('source', source);
+  const query = q.toString();
+  return query ? `?${query}` : '';
+};
 
 export const api = {
   getClientIntake: (token, signal) => apiFetch('/api/client-intake', signal, { headers: { Authorization: 'Intake ' + token } }),
@@ -77,7 +83,7 @@ export const api = {
   resetDemo: signal => apiPost('/api/demo/reset', {}, false, signal),
   getAgentSandbox: signal => apiFetch('/api/agent-sandbox', signal),
   runAgentSandbox: (action, signal) => apiPost('/api/agent-sandbox/' + encodeURIComponent(action), {}, false, signal),
-  getClients: signal => apiFetch('/api/clients', signal),
+  getClients: (signal, source) => apiFetch('/api/clients' + scopedQuery('', source), signal),
 
   getReconciliation: (params = {}, signal) => {
     const q = new URLSearchParams();
@@ -126,8 +132,8 @@ export const api = {
   withdrawCaseOutreach: (id, signal) =>
     apiPost(`/api/cases/${encodeURIComponent(id)}/outreach/withdraw`, {}, false, signal),
 
-  getDataQuality: async (client, signal) => {
-    const result = await apiFetch('/api/data-quality' + clientQuery(client), signal);
+  getDataQuality: async (client, signal, source) => {
+    const result = await apiFetch('/api/data-quality' + scopedQuery(client, source), signal);
     return result.data?.coverage === 'local_only'
       ? { ...result, data: result.data.data, coverage: 'local_only' }
       : result;
@@ -156,11 +162,11 @@ export const api = {
   addClient: (client_gstin, client_name, signal) =>
     apiPost('/api/clients', { client_gstin, client_name }, false, signal),
 
-  getAnalyticsRiskByClient: signal => apiFetch('/api/analytics/risk-by-client', signal),
+  getAnalyticsRiskByClient: (signal, source) => apiFetch('/api/analytics/risk-by-client' + scopedQuery('', source), signal),
 
-  getAnalyticsTrend: (client, signal) => apiFetch('/api/analytics/trend' + clientQuery(client), signal),
+  getAnalyticsTrend: (client, signal, source) => apiFetch('/api/analytics/trend' + scopedQuery(client, source), signal),
 
-  getVendorSummary: (client, signal) => apiFetch('/api/vendor-summary' + clientQuery(client), signal),
+  getVendorSummary: (client, signal, source) => apiFetch('/api/vendor-summary' + scopedQuery(client, source), signal),
 
   getReview: (id, signal) => apiFetch(`/api/reconciliation/review?reconciliation_id=${encodeURIComponent(id)}`, signal),
 

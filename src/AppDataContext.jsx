@@ -20,10 +20,13 @@ export function AppDataProvider({ children, session }) {
     }
   });
 
+  const bigqueryAvailable = Boolean(session?.demo_mode) || session?.bigquery_available !== false;
+  const preferredSource = bigqueryAvailable ? undefined : 'local';
+
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([api.getClients(signal), api.getBenchmark(signal), api.getHealth(signal)]).then(([list, timing, health]) => {
+    Promise.all([api.getClients(signal, preferredSource), api.getBenchmark(signal), api.getHealth(signal)]).then(([list, timing, health]) => {
       if (signal.aborted) return;
       setSource(health.source || list.source || (health.error ? null : 'live'));
       setSourceError(list.error);
@@ -32,7 +35,7 @@ export function AppDataProvider({ children, session }) {
       setPrefetchDone(true);
     });
     return () => controller.abort();
-  }, []);
+  }, [preferredSource]);
 
   const updateProfile = newProfile => {
     localStorage.setItem(profileKey, JSON.stringify(newProfile));
@@ -40,7 +43,7 @@ export function AppDataProvider({ children, session }) {
   };
 
   return <AppDataContext.Provider value={{ source, sourceError, clients, setClients, benchmark,
-    prefetchDone, profile, updateProfile, session }}>
+    prefetchDone, profile, updateProfile, session, bigqueryAvailable }}>
     {children}
   </AppDataContext.Provider>;
 }

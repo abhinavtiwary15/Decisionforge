@@ -18,13 +18,14 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
   const contextData = useAppData();
 
   const clients = contextData.clients || [];
+  const preferredSource = contextData.bigqueryAvailable ? undefined : 'local';
   const [dqExpanded, setDqExpanded] = useState(false);
   const [selectedClient, setSelectedClient] = useState('');
-  const critical = useScopedData(selectedClient, signal => api.getReconciliation({
-    client_gstin: selectedClient, risk_label: 'CRITICAL', limit: 5,
+  const critical = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getReconciliation({
+    client_gstin: selectedClient, risk_label: 'CRITICAL', limit: 5, source: preferredSource,
   }, signal));
-  const quality = useScopedData(selectedClient, signal => api.getDataQuality(selectedClient, signal));
-  const trend = useScopedData(selectedClient, signal => api.getAnalyticsTrend(selectedClient, signal));
+  const quality = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getDataQuality(selectedClient, signal, preferredSource));
+  const trend = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getAnalyticsTrend(selectedClient, signal, preferredSource));
   const trendLoading = trend.loading;
   const trendError = trend.error;
   const recentMismatches = critical.data?.data || [];
@@ -159,7 +160,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
         <div className="bg-paper p-4 border border-ink border-opacity-15 border-l-2 border-l-vermillion">
           <p className="label-caps text-vermillion!">Needs Attention</p>
           <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{flagsUnavailable ? 'Unavailable' : `${displayedFlags.length} flags`}</p>
-          <p className="text-[10px] text-ink-55 mt-1">{quality.coverage === 'local_only' ? 'Local imports only. BigQuery unavailable.' : 'Flags in the selected scope'}</p>
+          <p className="text-[10px] text-ink-55 mt-1">{!contextData.bigqueryAvailable ? 'Flags from local workspace imports' : (quality.coverage === 'local_only' ? 'Local imports only. BigQuery unavailable.' : 'Flags in the selected scope')}</p>
         </div>
       </div>
 
@@ -183,7 +184,7 @@ export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }
               <h2 className="section-header">Data Quality Flags: Action Required</h2>
               <p className="text-[11px] text-ink-60 font-sans">
                 {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} data quality flags in the selected scope.`}
-                {quality.coverage === 'local_only' && ' Local imports only. BigQuery data quality is unavailable.'}
+                {quality.coverage === 'local_only' && contextData.bigqueryAvailable && ' Local imports only. BigQuery data quality is unavailable.'}
               </p>
             </div>
           </div>

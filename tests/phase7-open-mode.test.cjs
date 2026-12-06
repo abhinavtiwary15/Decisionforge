@@ -189,3 +189,42 @@ test('open mode serves core routes anonymously, denies admin routes, forces simu
   assert.equal(limited.status, 429);
   assert.equal(externalFetches.length, 0);
 });
+
+test('open mode auto-seeds 500-row CSVs, quarantine exception, and 3 close scenarios on boot and reset', async t => {
+  const { base } = await startTempApp(t, {
+    AUTH_MODE: 'open',
+    ACCESS_USERS_JSON: '',
+  });
+
+  const clientsRes = await fetch(base + '/api/clients');
+  assert.equal(clientsRes.status, 200);
+  const clients = await clientsRes.json();
+  assert.equal(clients.length, 22);
+  const totalInvoices = clients.reduce((sum, row) => sum + row.total_invoice_count, 0);
+  assert.equal(totalInvoices, 509);
+
+  const ledger = await (await fetch(base + '/api/reconciliation?source=local&limit=5')).json();
+  assert.equal(ledger.total, 509);
+  assert.equal(ledger.source, 'imported_locally');
+
+  const vendors = await (await fetch(base + '/api/vendor-summary?source=local')).json();
+  assert.ok(vendors.length > 50);
+
+  const board = await (await fetch(base + '/api/close-periods')).json();
+  assert.equal(board.data.length, 3);
+  assert.equal(board.data[0].inputs.blocker, 'Missing GSTR-2B statement');
+  assert.equal(board.data[1].cases[0].blocker, 'Internal preparer review');
+  assert.equal(board.data[2].cases[0].blocker, 'Vendor follow-up needs approval');
+
+  const quarantine = await (await fetch(base + '/api/import-exceptions')).json();
+  assert.equal(quarantine.data.length, 1);
+
+  const resetRes = await fetch(base + '/api/demo/reset', { method: 'POST' });
+  assert.equal(resetRes.status, 200);
+  const resetBody = await resetRes.json();
+  assert.equal(resetBody.status, 'reset');
+  assert.equal(resetBody.seeded_csv, true);
+  assert.equal(resetBody.seeded_close_board, true);
+  assert.equal((await (await fetch(base + '/api/reconciliation?source=local&limit=5')).json()).total, 509);
+  assert.equal((await (await fetch(base + '/api/close-periods')).json()).data.length, 3);
+});

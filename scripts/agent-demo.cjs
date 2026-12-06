@@ -6,6 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../server/app');
+const { seedDemoWorkspace } = require('../server/seed-demo');
 
 const clients = [
   { client_gstin: '29AAAAA0000A1Z5', client_name: 'Fixture · Awaiting statement' },
@@ -128,6 +129,9 @@ async function runWorker({ directory, generation }) {
   }
 
   try {
+    if (generation === 1) {
+      await seedDemoWorkspace({ dataDir: directory, tenant: firm, skipCloseBoard: true });
+    }
     for (const [index, client] of (generation === 1 ? clients : []).entries()) {
       const gstin = client.client_gstin;
       await request('/close-periods', { client_gstin: gstin, filing_period: period, owner_user_id: 'judge',

@@ -19,6 +19,7 @@ const {
   OPEN_DEMO_TENANT, OPEN_DEMO_BANNER, OPEN_DEMO_UPLOAD_MAX_BYTES,
   OPEN_DEMO_STAGE_TTL_MS, isOpenAuthMode, createSimulatedMailbox,
 } = require('./open-demo');
+const { seedDemoWorkspace } = require('./seed-demo');
 const viewContract = require('./view-contract.json');
 const columns = view => viewContract[view].join(', ');
 const ROOT = path.join(__dirname, '..');
@@ -46,6 +47,17 @@ function createApp(options = {}) {
   app.use(tagDemoResponses);
   app.use(cors({ origin: process.env.CORS_ORIGIN || false }));
   routes.use(createAccess());
+  let pendingBootSeed = null;
+  routes.use(async (req, _res, next) => {
+    if (pendingBootSeed && req.path.toLowerCase().replace(/\/$/, '') !== '/health') {
+      try {
+        await pendingBootSeed;
+      } finally {
+        pendingBootSeed = null;
+      }
+    }
+    next();
+  });
   routes.use(rejectDemoWrites);
   routes.use(express.json({ limit: '16kb' }));
   const scope = 'client_gstin IN UNNEST(@authorized_clients)';
@@ -287,8 +299,37 @@ function createApp(options = {}) {
     });
   }
 
-  routes.get('/session', (req, res) => res.json({
+  const isBigQueryConfigured = Boolean(project) && !demoMode() && !sandbox && !(process.env.VERCEL && !process.env.BIGQUERY_CREDENTIALS);
+  let bqReadyProbe;
+  async function checkBigQueryReady() {
+    if (!isBigQueryConfigured) return false;
+    if (!bqReadyProbe || bqReadyProbe.expires <= Date.now()) {
+      bqReadyProbe = {
+        expires: Date.now() + 30_000,
+        promise: (async () => {
+          let timer;
+          try {
+            const bq = getBigQueryClient();
+            if (!bq) return false;
+            await Promise.race([
+              readQuery(bq, { query: `SELECT 1 FROM ${rankedView} LIMIT 1`, jobTimeoutMs: 2500 }),
+              new Promise((_, reject) => { timer = setTimeout(reject, 3000); }),
+            ]);
+            return true;
+          } catch {
+            return false;
+          } finally {
+            clearTimeout(timer);
+          }
+        })(),
+      };
+    }
+    return bqReadyProbe.promise;
+  }
+
+  routes.get('/session', async (req, res) => res.json({
     mode: openMode ? 'open' : 'token',
+    demo_mode: demoMode(),
     tenant: req.auth.tenant,
     user_id: req.auth.user_id,
     clients: req.auth.clients,
@@ -296,12 +337,14 @@ function createApp(options = {}) {
     ...(openMode && { demo_banner: OPEN_DEMO_BANNER }),
     ...(sandbox && { agent_sandbox: true }),
     can_approve_mappings: req.auth.case_role === 'ca',
+    bigquery_available: openMode ? await checkBigQueryReady() : isBigQueryConfigured,
     imports_enabled: !process.env.VERCEL && !demoMode() && req.auth.tenant === tenant,
   }));
 
-  routes.get('/health', (req, res) => res.json({
+  routes.get('/health', async (req, res) => res.json({
     status: 'ok',
     auth_mode: openMode ? 'open' : 'token',
+    bigquery_available: openMode ? await checkBigQueryReady() : isBigQueryConfigured,
     imports_enabled: !process.env.VERCEL && !demoMode(),
   }));
 
@@ -408,7 +451,16 @@ function createApp(options = {}) {
   }
 
   routes.get('/clients', async (req, res) => {
-    if (sandbox) return res.json(fixtures(req, sandbox.clients));
+    if (sandbox) {
+      const localRows = imports.completedRows(req) || [];
+      const localSummary = summarizeClients(localRows, imports.qualityFlags(req));
+      const seen = new Set(localSummary.map(row => row.client_gstin));
+      const combined = [
+        ...localSummary,
+        ...sandbox.clients.filter(client => !seen.has(client.client_gstin)),
+      ];
+      return res.json(fixtures(req, combined));
+    }
     if (demoMode()) return res.json(fixtures(req, MOCK_CLIENTS));
     let bqClients;
     const bq = req.inputs.source === 'local' ? null : getBigQueryClient();
@@ -900,12 +952,15 @@ function createApp(options = {}) {
 
   const reviews = registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
   const tenant = openMode ? OPEN_DEMO_TENANT : (process.env.DECISIONFORGE_TENANT || 'local');
+  const importDir = process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports');
+  const caseDir = process.env.DECISIONFORGE_CASE_DIR || path.join(dataDir, 'local-cases');
+  const reviewDir = process.env.DECISIONFORGE_REVIEW_DIR || path.join(dataDir, 'local-reviews');
   const mailbox = options.caseMailbox ?? (openMode
     ? createSimulatedMailbox(tenant)
     : (process.env.VERCEL || demoMode() ? null : createCaseMailbox()));
   const origin = clientIntakeOrigin();
   const publicIntake = express.Router();
-  const imports = registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
+  const imports = registerImportRoutes(routes, importDir,
     tenant, origin, (...scope) => app.locals.caseOutreach.queueLocalEvidence(...scope), { openMode });
   app.locals.caseOutreach = registerCaseRoutes(routes, {
     findInvoice, localRows: req => imports.completedRows(req), hasStatement,
@@ -913,7 +968,17 @@ function createApp(options = {}) {
     intake: { imports, origin, tenant, publicIntake },
     dataDir, demoMode, mailbox, now: options.caseNow, chooseCaseTool: options.chooseCaseTool, fixturePlanner: Boolean(sandbox),
   });
-  app.locals.seedDemo = options.seedDemo || null;
+  const autoSeedEnabled = openMode && !options.skipAutoSeed && !sandbox && !options.seedDemo && !demoMode() && !process.env.VERCEL;
+  if (autoSeedEnabled) {
+    pendingBootSeed = seedDemoWorkspace({ dataDir, importDir, caseDir, reviewDir, tenant, force: false, skipCloseBoard: false })
+      .catch(err => { console.warn('[open-demo] Auto-seed failed:', err.message); });
+  }
+  app.locals.seedDemo = options.seedDemo || (autoSeedEnabled ? async () => {
+    imports.close?.();
+    app.locals.caseOutreach.close?.();
+    reviews.close?.();
+    return seedDemoWorkspace({ dataDir, importDir, caseDir, reviewDir, tenant, force: true, skipCloseBoard: false });
+  } : null);
 
   const resetCounters = new Map();
   let resetWindowStart = 0;

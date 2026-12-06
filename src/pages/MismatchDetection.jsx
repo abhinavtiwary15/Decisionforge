@@ -10,9 +10,10 @@ export default function MismatchDetection({ setCurrentPage, setSelectedInvoice, 
   const [position, setPosition] = useState({ client: '', index: 0 });
   const [filter, setFilter] = useState('');
   const clients = contextData?.clients || [];
+  const preferredSource = contextData?.bigqueryAvailable === false ? 'local' : undefined;
   const selectedClient = clients.some(client => client.client_gstin === filter) ? filter : '';
-  const result = useScopedData(selectedClient, signal => api.getReconciliation({
-    client_gstin: selectedClient, limit: 100, exclude_clean: true,
+  const result = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getReconciliation({
+    client_gstin: selectedClient, limit: 100, exclude_clean: true, source: preferredSource,
   }, signal));
   const queue = result.data?.data || [];
   const currentIndex = position.client === selectedClient && queue.length ? Math.min(position.index, queue.length - 1) : 0;
