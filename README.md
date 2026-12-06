@@ -5,7 +5,9 @@ DecisionForge reconciles Purchase Register invoices with GSTR-2B, flags data-qua
 ## Current capabilities & verification status
 
 - **Gemini (verified with `gemini-3.5-flash-lite`):** The default model is `gemini-3.5-flash-lite` over Gemini REST `v1beta` with `x-goog-api-key` auth (which supports both `AIza...` keys and the new `AQ.` Gemini API keys; `gemini-2.5-flash` now returns HTTP `404` for new callers, and sending an `AQ.` key as `Authorization: Bearer` returns `401`). Running `scripts/check-providers.cjs` with `GEMINI_MODEL=gemini-3.5-flash-lite` and the test `AQ.` key returned `{"gemini_tool_call":"verified","gmail_sender_identity":"unconfigured"}` (without `GEMINI_API_KEY` or when unreachable, case investigations fall back to deterministic rules and drafts fall back to grounded templates).
-- **Demo planner & mailbox (scripted/simulated):** The interactive demo (`npm run demo:agent`) and Chrome demo test (`npm run test:demo`) use a scripted planner and simulated mailbox rather than live Gemini or live Gmail.
+- **Open mode (`AUTH_MODE=open`, synthetic data only):** Explicit opt-in for judge/evaluation workspaces (`AUTH_MODE=token` stays the production default, with Firebase/SSO planned to replace `server/access.js`). In open mode the server requires `ACCESS_USERS_JSON` to be unset/empty (refusing startup otherwise), auto-seeds `data/purchase_register_500.csv`, `data/gstr2b_500.csv`, and the three scripted Close Board cases into local SQLite, forces the simulated mailbox even if `CASE_GMAIL_*` vars are set, denies admin routes (`/api/cache-stats`), caps uploads at 1 MiB, and adds `POST /api/demo/reset`.
+- **Writable server requirement for agent workflow:** The case, outreach, close-pack, and local-import workflows depend on writable SQLite and Python workers and require a persistent Node+Python server (not serverless Vercel).
+- **Demo planner & mailbox (scripted/simulated):** The interactive demo (`npm run demo:agent`) and Chrome demo test (`npm run test:demo`) use a scripted planner and simulated mailbox unless live Gemini (`GEMINI_API_KEY`) is configured (otherwise falling back to deterministic rules and templates).
 - **Gmail (unverified live):** Real Gmail delivery, threading, and reply polling have not been verified against a live inbox (`gmail_sender_identity: "unconfigured"` in provider checks; tested only with fixture/simulated transports).
 - **Imports (local-only):** Purchase Register and GSTR-2B file uploads run strictly in the local Express/SQLite/Python workspace (`DECISIONFORGE_TENANT`, disabled on Vercel and demo mode) and do not write into BigQuery.
 - **Benchmark timings (unverified):** `GET /api/benchmark` serves checked-in static figures from `data/benchmark_results.csv` (pandas vs. cuDF timings) that are not live-measured or independently verified.
@@ -66,6 +68,7 @@ For case access, add a stable `user_id` to each member’s token entry and issue
 
 | Variable | Use |
 |---|---|
+| `AUTH_MODE` | Off (`token`) by default for production security. Set to `open` strictly for synthetic public demo evaluations (requires `ACCESS_USERS_JSON` empty; Firebase/SSO is planned to replace `server/access.js`). |
 | `DEMO_MODE` | Set to `true` for labeled fixtures. To see a demo client, include `07FTCJJ3204D7Z5` in the demo token's allowlist. Imports, exports and review writes are disabled in demo mode. |
 | `BIGQUERY_PROJECT_ID`, `BIGQUERY_DATASET` | Live BigQuery project and dataset. Leave `BIGQUERY_PROJECT_ID` unset or empty to disable BigQuery so `/api/clients` and local-source routes serve local SQLite data cleanly. |
 | `BIGQUERY_CREDENTIALS` | One-line service account JSON for the Node SDK. Required on Vercel. Application Default Credentials work locally, including `GOOGLE_APPLICATION_CREDENTIALS` when set in the shell. |
@@ -146,9 +149,9 @@ To capture authenticated UI screenshots, set `DECISIONFORGE_SCREENSHOT_TOKEN` in
 
 ## Deployment and data operations
 
-Set runtime environment variables before deploying to Vercel. `GET /api/health` is public liveness. Authenticated `GET /api/ready` runs a bounded, scoped BigQuery read and reports whether a Gemini key is configured. Live BigQuery read failures return an unavailable response. Vercel imports and onboarding are disabled. Vercel reviews require the Redis variables above. Local reviews use SQLite.
+Set runtime environment variables before deploying to Vercel. `GET /api/health` is public liveness. Authenticated `GET /api/ready` runs a bounded, scoped BigQuery read and reports whether a Gemini key is configured. Live BigQuery read failures return an unavailable response. Vercel imports, local-import writes, and the SQLite agent/close-board workflow are disabled on serverless Vercel (a writable Node+Python server is required for the agent workflow). Vercel reviews require the Redis variables above; local reviews use SQLite.
 
-Firm tokens are bearer credentials with client-level access. A token holder can see the clients on its allowlist and update their review state. Shared firm tokens provide no per-person attribution, SSO, MFA, or automatic expiry. Revoke or rotate tokens by changing the environment and restarting or redeploying the app. The in-memory limit runs per instance. Use an edge rate limit for deployment-wide enforcement.
+Token auth (`AUTH_MODE=token`) is the production default (Firebase/SSO planned to replace `server/access.js`). Bearer tokens grant client-level access; `AUTH_MODE=open` is strictly for synthetic public demo data and should never be enabled on customer tenants. Revoke or rotate tokens by changing the environment and restarting or redeploying the app. The in-memory rate limit runs per instance; use an edge rate limit for deployment-wide enforcement.
 
 The staging loader accepts the checked-in Purchase Register and GSTR-2B CSVs at all three scales. Run
 `python pipeline/load_bq_data.py --project audit-fixture --dataset audit_staging --pr data/purchase_register_500.csv --gstr2b data/gstr2b_500.csv`

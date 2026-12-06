@@ -59,7 +59,7 @@ The signed-pack download now renders a PDF from the stored JSON payload after ch
 
 ## Show the workflow
 
-Run `npm run demo:agent` after the build. Open the printed URL and use the temporary token from that terminal. The demo binds to loopback and writes to a new temporary directory. It uses the real import, reconciliation, case, and pack APIs, while both the case planner and the mailbox in the demo are scripted/simulated fixtures (not live Gemini or live Gmail).
+Run `npm run demo:agent` after the build. Open the printed URL directly in Chrome — no login token is required (`AUTH_MODE=open`). The demo binds to loopback, seeds the 500-row CSV workspace plus the three Close Board blockers into a temporary directory, and exposes a **Reset demo** control (`POST /api/demo/reset`). It uses the real import, reconciliation, case, and pack APIs, while both the case planner and the mailbox in the demo are scripted/simulated fixtures (not live Gemini or live Gmail).
 
 1. Open a filing period with its purchase register present and GSTR-2B missing. Show the blocker on the Firm Close Board.
 2. Select **Open supplier case**. This case already has its initial statement and investigation. Expand the tool results to show the coverage check and invoice verdict.
@@ -68,7 +68,7 @@ Run `npm run demo:agent` after the build. Open the printed URL and use the tempo
 5. Select **Simulate supplier reply**, then **Load unchanged statement**. The reminder is canceled and the case stays open.
 6. Select **Load corrected statement**. Compare the source rows and sign the current evidence as the CA. Return to the close board, open the supplier period’s pack, and sign it with a carry-forward decision for the remaining unmatched row.
 
-`npm run test:demo` ran this walkthrough in headless Chrome against the built app. It verified the three blockers, worker restart without replay, simulated reply and reminder cancellation, corrected evidence, and the signed pack. The restart action rejects anonymous requests with HTTP 401.
+`npm run test:demo` ran this walkthrough in headless Chrome against the built app. It verified the anonymous open-mode banner (`Public demo. Synthetic data only. Do not upload real client records.`), the three blockers, worker restart without replay, simulated reply and reminder cancellation, corrected evidence, the signed pack download, and **Reset demo** restoration. Cross-origin restart requests are rejected with HTTP 403.
 
 ## Pilot validation still open
 
@@ -80,10 +80,12 @@ Probing the supplied `AQ.` key directly showed why `gemini-2.5-flash` previously
 
 Unverified areas that remain open:
 
-- **Gemini (end-to-end production key):** Synthetic tool calling (`fixture_ready`) succeeded live with `gemini-3.5-flash-lite` and the supplied `AQ.` test key; real customer deployments still require configuring a valid active `GEMINI_API_KEY`.
-- **Gmail (unverified live):** `gmail_sender_identity` is `unconfigured`; all outreach and reply handling were verified only against in-process or simulated HTTP fixtures, not a live Gmail inbox.
+- **Open demo mode (`AUTH_MODE=open`):** Explicitly opt-in and strictly for **synthetic data only**; production remains `AUTH_MODE=token` by default, with Firebase/SSO planned to replace `server/access.js`.
+- **Writable server requirement:** The agent case, outreach, close-pack, and local SQLite import workflows require a writable Node + Python host (not serverless Vercel).
+- **Gemini (end-to-end production key):** Synthetic tool calling (`fixture_ready`) succeeded live with `gemini-3.5-flash-lite` and the supplied `AQ.` test key; without an active `GEMINI_API_KEY` (and inside scripted demo fixtures), investigations fall back to deterministic rules/scripted tools.
+- **Gmail (unverified live):** `gmail_sender_identity` is `unconfigured`; open mode forces the simulated mailbox even if `CASE_GMAIL_*` vars are set, and all outreach/reply handling was verified only against simulated or in-process transports.
 - **Demo planner and mailbox (scripted/simulated):** `npm run demo:agent` and `npm run test:demo` drive the case workflow with a scripted planner and simulated mailbox.
-- **Imports (local-only):** Purchase Register and GSTR-2B imports are processed locally in SQLite and Python workers and are disabled on Vercel and demo mode; they do not load into BigQuery.
+- **Imports (local-only):** Purchase Register and GSTR-2B imports are processed locally in SQLite and Python workers (1 MiB cap in open mode) and are disabled on Vercel and `DEMO_MODE=true`.
 - **Benchmark numbers (unverified):** The pandas vs. cuDF comparison timings in `data/benchmark_results.csv` (served by `/api/benchmark`) are checked-in static figures that have not been independently reproduced or verified in this audit.
 
 External HTTPS deployment and a consented CA firm pilot also remain open.

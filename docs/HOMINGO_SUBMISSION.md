@@ -10,10 +10,12 @@
 
 ## Verification status and limitations
 
-- **Interactive demo (`npm run demo:agent` / `npm run test:demo`):** Uses the real local import, reconciliation, case, and close-pack APIs, while the planner and mailbox are **scripted/simulated** fixtures.
-- **Gemini live status:** Verified synthetic tool calling (`{"gemini_tool_call":"verified"}`) using the `x-goog-api-key` `v1beta` path with the supplied `AQ.` test key against `gemini-3.5-flash-lite` (updated as the codebase default after `gemini-2.5-flash` returned HTTP `404` for new users). Without a configured key, investigations use deterministic rule-based fallback.
+- **Interactive demo & open mode (`AUTH_MODE=open`):** `AUTH_MODE=open` is strictly for **synthetic data only** (enforces a fixed `judge` session on `public-demo`, forces the simulated mailbox, denies `/api/cache-stats`, caps uploads at 1 MiB, and keeps `POST /api/demo/reset` rate-limited). Production deployments keep `AUTH_MODE=token` as default, with Firebase/SSO planned to replace `server/access.js`.
+- **Planner & mailbox:** In the bundled interactive demo (`npm run demo:agent` / `npm run test:demo`), the planner and mailbox are scripted/simulated. Outside the fixture sandbox, the planner calls live Gemini when `GEMINI_API_KEY` is configured and otherwise falls back to deterministic rules and templates; outreach dispatch uses a simulated mailbox in open mode.
 - **Gmail live status:** Unverified (`gmail_sender_identity: "unconfigured"`). Email dispatch, threading, and reply polling have been tested only with simulated/fixture transports.
-- **Imports:** Local-only (`imports.sqlite` and local Python workers); disabled on Vercel and demo mode, and separate from BigQuery.
+- **Writable server requirement:** The agent case workflow, local SQLite imports, close board, and close packs require a writable Node + Python server and are not available on serverless Vercel.
+- **Gemini live status:** Verified synthetic tool calling (`{"gemini_tool_call":"verified"}`) using the `x-goog-api-key` `v1beta` path with the supplied `AQ.` test key against `gemini-3.5-flash-lite`. Without a configured key, investigations use deterministic rule-based fallback.
+- **BigQuery demo dataset & local seeding:** `npm run seed:demo` (and boot in open mode) ingests and scores `data/purchase_register_500.csv` and `data/gstr2b_500.csv` locally into SQLite; the hackathon demo dataset `decisionforge-501312.gst_notices` is populated with the same synthetic 500-row CSVs and canonical views when `BIGQUERY_PROJECT_ID` is configured.
 - **Benchmark numbers:** The pandas vs. cuDF timings in `data/benchmark_results.csv` are static checked-in numbers and are unverified.
 
 ## Disclose the baseline
