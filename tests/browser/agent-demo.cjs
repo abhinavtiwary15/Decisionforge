@@ -196,7 +196,10 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     assert.ok(pdf?.toString('binary').startsWith('%PDF-'), 'The signed pack should download as a PDF.');
     assert.match(pdf.toString('binary'), /\/FontFile2\b/);
     if (process.env.DF_SIGNED_PACK_PDF_PATH) await fs.writeFile(process.env.DF_SIGNED_PACK_PDF_PATH, pdf, { flag: 'wx' });
-    await click('Reset demo');
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+      click('Reset demo'),
+    ]);
     await visible('Vendor follow-up needs approval');
     await visible('0 first emails · 0 reminders · Worker running');
     assert.deepEqual(errors, []);

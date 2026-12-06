@@ -11,14 +11,32 @@ test('H01/H02 report has an empty state and gates export on available data', () 
   assert.match(report, /if \(!exportAllowed\) return/);
 });
 
-test('H04/G05 dashboard omits invented periods and shows all mismatch classes in scope', () => {
+test('H04/G05 dashboard validates filing months and scopes mismatch totals and quality flags', () => {
   const dashboard = source('pages/DashboardOverview.jsx');
-  assert.doesNotMatch(dashboard, /month: '2026-0[123]'/);
-  assert.match(dashboard, /No trend data for the selected scope/);
-  const kpi = dashboard.slice(dashboard.indexOf('const mismatchCount'), dashboard.indexOf('const classifiedCount'));
-  assert.match(kpi, /timing_difference_count/);
-  assert.match(kpi, /missing_in_register_count/);
-  assert.match(dashboard, /\$\{displayedFlags.length\} flags/);
+  const financialView = source('components/FinancialView.jsx');
+  const validator = financialView.match(/export function isFilingMonth\(value\) \{\s*return (\/[^/]+\/)\.test\(safeStr\(value\)\);\s*\}/);
+  assert.ok(validator, 'filing months should use the shared month validator');
+  const monthPattern = new RegExp(validator[1].slice(1, validator[1].lastIndexOf('/')));
+  for (const month of ['2026-01', '2026-02', '2026-12']) assert.equal(monthPattern.test(month), true);
+  for (const month of ['2026-00', '2026-13', '2026-1']) assert.equal(monthPattern.test(month), false);
+  assert.match(dashboard, /rows\.filter\(row => isFilingMonth\(row\.filing_period\)\)/);
+  assert.match(dashboard, /No dated filing periods for this scope\./);
+
+  const categoryStart = dashboard.indexOf('const categories = [');
+  const categoryEnd = dashboard.indexOf('];', categoryStart);
+  assert.notEqual(categoryStart, -1);
+  assert.notEqual(categoryEnd, -1);
+  const categoryKeys = [...dashboard.slice(categoryStart, categoryEnd).matchAll(/(?:\[|,)\s*'([a-z0-9_]+_count)'/g)]
+    .map(([, key]) => key);
+  assert.deepEqual(categoryKeys, [
+    'missing_in_2b_count', 'amount_mismatch_count', 'timing_difference_count',
+    'duplicate_claim_count', 'missing_in_register_count',
+  ]);
+  assert.match(dashboard, /const displayed = selectedClient \? clients\.filter\(client => client\.client_gstin === selectedClient\) : clients;/);
+  assert.match(dashboard, /count: displayed\.reduce\(\(sum, client\) => sum \+ safeInt\(client\[key\]\), 0\)/);
+  assert.match(dashboard, /const mismatches = distribution\.reduce\(\(sum, category\) => sum \+ category\.count, 0\);/);
+  assert.match(dashboard, /const flags = \(quality\.data \|\| \[\]\)\.filter\(flag => !selectedClient \|\| flag\.client_gstin === selectedClient\);/);
+  assert.match(dashboard, /formatCount\(flags\.length\) \+ ' flags in this scope\.'/);
 });
 
 test('H05/H06 attribution needs a preparer and the browser clock is not a score date', () => {
