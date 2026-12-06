@@ -151,12 +151,14 @@ test('public, staff and intake surfaces stay isolated across sign-in and history
   const metadata = await page.evaluate(() => ({
     title: document.title,
     description: document.querySelector('meta[name=description]')?.content,
+    canonical: document.querySelector('link[rel=canonical]')?.href,
     social: Object.fromEntries([...document.querySelectorAll('meta[property^="og:"]')].map(tag => [tag.getAttribute('property'), tag.content])),
     icon: document.querySelector('link[rel=icon]')?.getAttribute('href'),
   }));
   assert.deepEqual(metadata, {
     title: brand.browserTitle,
     description: brand.description,
+    canonical: brand.publicUrl,
     social: {
       'og:type': 'website',
       'og:site_name': brand.name,

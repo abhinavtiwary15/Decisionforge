@@ -10,7 +10,7 @@ export const brand = {
   tagline,
   description,
   browserTitle: `${name} — ${tagline}`,
-  publicUrl: 'https://decisionforge-eosin.vercel.app/',
+  publicUrl: 'https://finagent-demo.onrender.com/',
   repositoryUrl: 'https://github.com/abhinavtiwary15/Decisionforge',
   logo: {
     favicon: '/favicon.png',

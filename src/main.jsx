@@ -10,6 +10,7 @@ import './index.css'
 import './theme.css'
 
 document.title = brand.browserTitle
+document.querySelector('link[rel="canonical"]')?.setAttribute('href', brand.publicUrl)
 document.querySelector('link[rel="icon"]')?.setAttribute('href', brand.logo.favicon)
 const socialImage = new URL(brand.logo.socialImage, brand.publicUrl).href
 for (const [selector, value] of [
@@ -20,6 +21,7 @@ for (const [selector, value] of [
   ['meta[property="og:url"]', brand.publicUrl],
   ['meta[property="og:image"]', socialImage],
   ['meta[property="og:image:alt"]', brand.logo.socialImageAlt],
+  ['meta[name="twitter:url"]', brand.publicUrl],
   ['meta[name="twitter:title"]', brand.browserTitle],
   ['meta[name="twitter:description"]', brand.description],
   ['meta[name="twitter:image"]', socialImage],
