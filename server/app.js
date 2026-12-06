@@ -15,12 +15,17 @@ const { createCaseMailbox } = require('./case-gmail');
 const { clientIntakeOrigin } = require('./client-intake');
 const { MAX_ROWS, sendSnapshot } = require('./export-snapshot');
 const { registerImportRoutes } = require('./import-routes');
+const {
+  OPEN_DEMO_TENANT, OPEN_DEMO_BANNER, OPEN_DEMO_UPLOAD_MAX_BYTES,
+  OPEN_DEMO_STAGE_TTL_MS, isOpenAuthMode, createSimulatedMailbox,
+} = require('./open-demo');
 const viewContract = require('./view-contract.json');
 const columns = view => viewContract[view].join(', ');
 const ROOT = path.join(__dirname, '..');
 const ORDER = "CASE risk_label WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 WHEN 'LOW' THEN 4 ELSE 5 END, itc_at_risk DESC, reconciliation_id";
 
 function createApp(options = {}) {
+  const openMode = isOpenAuthMode();
   const app = express();
   const sandbox = options.agentSandbox;
   const routes = express.Router();
@@ -282,12 +287,23 @@ function createApp(options = {}) {
     });
   }
 
-  routes.get('/session', (req, res) => res.json({ tenant: req.auth.tenant, clients: req.auth.clients, named_firm: req.namedFirm,
+  routes.get('/session', (req, res) => res.json({
+    mode: openMode ? 'open' : 'token',
+    tenant: req.auth.tenant,
+    user_id: req.auth.user_id,
+    clients: req.auth.clients,
+    named_firm: req.namedFirm,
+    ...(openMode && { demo_banner: OPEN_DEMO_BANNER }),
     ...(sandbox && { agent_sandbox: true }),
-    can_approve_mappings: req.auth.case_role === 'ca', imports_enabled:
-    !process.env.VERCEL && !demoMode() && req.auth.tenant === (process.env.DECISIONFORGE_TENANT || 'local') }));
+    can_approve_mappings: req.auth.case_role === 'ca',
+    imports_enabled: !process.env.VERCEL && !demoMode() && req.auth.tenant === tenant,
+  }));
 
-  routes.get('/health', (req, res) => res.json({ status: 'ok', imports_enabled: !process.env.VERCEL && !demoMode() }));
+  routes.get('/health', (req, res) => res.json({
+    status: 'ok',
+    auth_mode: openMode ? 'open' : 'token',
+    imports_enabled: !process.env.VERCEL && !demoMode(),
+  }));
 
   // 1. GET /api/clients  (TTL: 120s — stable summary stats)
   function summarizeClients(rows, quality = []) {
@@ -572,9 +588,9 @@ function createApp(options = {}) {
 
   routes.get('/reconciliation', async (req, res) => {
     const { client_gstin, risk_label, mismatch_type, limit, offset, search, exclude_clean } = req.inputs;
-    if (req.inputs.source === 'local') {
+    if (req.inputs.source === 'local' || (!demoMode() && !project && !process.env.VERCEL)) {
       const local = imports.reconciliationPage(req, req.inputs);
-      if (!local) return forbidden(res);
+      if (!local) return req.inputs.source === 'local' ? forbidden(res) : unavailable(res);
       if (local.blocked) return localImportBlocked(res);
       return res.json({ data: local.data.map(withExplanation),
         total: local.total, limit, offset, source: 'imported_locally' });
@@ -883,17 +899,77 @@ function createApp(options = {}) {
   });
 
   const reviews = registerReviewRoutes(routes, { findInvoice, dataDir, demoMode });
-  const mailbox = options.caseMailbox ?? (process.env.VERCEL || demoMode() ? null : createCaseMailbox());
-  const tenant = process.env.DECISIONFORGE_TENANT || 'local';
+  const tenant = openMode ? OPEN_DEMO_TENANT : (process.env.DECISIONFORGE_TENANT || 'local');
+  const mailbox = options.caseMailbox ?? (openMode
+    ? createSimulatedMailbox(tenant)
+    : (process.env.VERCEL || demoMode() ? null : createCaseMailbox()));
   const origin = clientIntakeOrigin();
   const publicIntake = express.Router();
   const imports = registerImportRoutes(routes, process.env.DECISIONFORGE_IMPORT_DIR || path.join(dataDir, 'local-imports'),
-    tenant, origin, (...scope) => app.locals.caseOutreach.queueLocalEvidence(...scope));
+    tenant, origin, (...scope) => app.locals.caseOutreach.queueLocalEvidence(...scope), { openMode });
   app.locals.caseOutreach = registerCaseRoutes(routes, {
     findInvoice, localRows: req => imports.completedRows(req), hasStatement,
     periodInputs: (req, keys, details) => imports.periodInputs(req, keys, details),
     intake: { imports, origin, tenant, publicIntake },
     dataDir, demoMode, mailbox, now: options.caseNow, chooseCaseTool: options.chooseCaseTool, fixturePlanner: Boolean(sandbox),
+  });
+  app.locals.seedDemo = options.seedDemo || null;
+
+  const resetCounters = new Map();
+  let resetWindowStart = 0;
+  function limitReset(req, res) {
+    const now = Date.now();
+    if (now - resetWindowStart >= 60_000) {
+      resetCounters.clear();
+      resetWindowStart = now;
+    }
+    const key = req.socket?.remoteAddress || 'unknown';
+    const count = (resetCounters.get(key) || 0) + 1;
+    if (count > 5 || (!resetCounters.has(key) && resetCounters.size >= 1024)) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil((resetWindowStart + 60_000 - now) / 1000))));
+      res.status(429).json({ error: 'Too many demo reset requests. Try again shortly.', code: 'RATE_LIMITED' });
+      return true;
+    }
+    resetCounters.set(key, count);
+    return false;
+  }
+
+  routes.get('/demo/info', (req, res) => {
+    if (!openMode) return forbidden(res);
+    return res.json({
+      mode: 'open',
+      tenant: req.auth.tenant,
+      demo_banner: OPEN_DEMO_BANNER,
+      simulated: {
+        auth: true,
+        mailbox: true,
+        mailbox_provider: mailbox?.simulated ? 'simulated' : 'none',
+        agent_planner: sandbox ? 'scripted_fixture' : (geminiConfigured() ? 'gemini_live' : 'template_fallback'),
+        gemini_configured: geminiConfigured(),
+        gmail_enabled: false,
+      },
+      guardrails: {
+        admin_routes_denied: true,
+        upload_limit_bytes: OPEN_DEMO_UPLOAD_MAX_BYTES,
+        staged_upload_ttl_ms: OPEN_DEMO_STAGE_TTL_MS,
+        rate_limits_enabled: true,
+        reset_rate_limit_per_minute: 5,
+      },
+    });
+  });
+
+  routes.post('/demo/reset', async (req, res) => {
+    if (!openMode) return forbidden(res);
+    if (limitReset(req, res)) return;
+    clearCache();
+    imports.reset?.();
+    app.locals.caseOutreach.reset?.();
+    reviews.reset?.();
+    await withRegistryLock(() => {
+      if (fs.existsSync(CLIENT_REGISTRY_FILE)) fs.unlinkSync(CLIENT_REGISTRY_FILE);
+    });
+    const seeded = await app.locals.seedDemo?.();
+    return res.json({ status: 'reset', tenant, ...(seeded || {}) });
   });
   app.locals.close = () => {
     imports.close?.();

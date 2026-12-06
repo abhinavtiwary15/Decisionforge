@@ -73,6 +73,8 @@ export const api = {
   }),
   getHealth: signal => apiFetch('/api/health', signal),
   getSession: signal => apiFetch('/api/session', signal),
+  getDemoInfo: signal => apiFetch('/api/demo/info', signal),
+  resetDemo: signal => apiPost('/api/demo/reset', {}, false, signal),
   getAgentSandbox: signal => apiFetch('/api/agent-sandbox', signal),
   runAgentSandbox: (action, signal) => apiPost('/api/agent-sandbox/' + encodeURIComponent(action), {}, false, signal),
   getClients: signal => apiFetch('/api/clients', signal),

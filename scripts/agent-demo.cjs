@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
 const { fork } = require('node:child_process');
-const { createHash, randomBytes } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -25,15 +24,14 @@ function statement(client, invoices, note) {
     b2b: [{ ctin: vendor, inv: invoices.map(inum => ({ inum, idt: '2026-03-10', txval: 1000, itc_available: 180 })) }] });
 }
 
-async function runWorker({ directory, token, generation }) {
-  const firm = 'agent-fixture';
+async function runWorker({ directory, generation }) {
+  const firm = 'public-demo';
   Object.assign(process.env, {
-    VERCEL: '', DEMO_MODE: 'false', DECISIONFORGE_SERVE_WEB: 'true', DECISIONFORGE_TENANT: firm,
+    VERCEL: '', DEMO_MODE: 'false', AUTH_MODE: 'open', ACCESS_USERS_JSON: '',
+    DECISIONFORGE_SERVE_WEB: 'true', DECISIONFORGE_TENANT: firm,
     DECISIONFORGE_DATA_DIR: directory, DECISIONFORGE_CASE_DIR: '', DECISIONFORGE_IMPORT_DIR: '', DECISIONFORGE_REVIEW_DIR: '',
     DECISIONFORGE_INTAKE_ORIGIN: '', CASE_GMAIL_ACCESS_TOKEN: '', CASE_GMAIL_REFRESH_TOKEN: '',
     CORS_ORIGIN: '', GEMINI_API_KEY: '', BIGQUERY_CREDENTIALS: 'disabled-for-synthetic-demo',
-    ACCESS_USERS_JSON: JSON.stringify([{ token_sha256: createHash('sha256').update(token).digest('hex'),
-      user_id: 'fixture-ca', case_role: 'ca', tenant: firm, clients: clients.map(item => item.client_gstin) }]),
   });
   let clock = Date.now();
   let replied = false;
@@ -102,7 +100,7 @@ async function runWorker({ directory, token, generation }) {
   const base = 'http://127.0.0.1:' + server.address().port;
 
   async function request(route, payload, form) {
-    const headers = { Authorization: 'Bearer ' + token };
+    const headers = {};
     if (payload) headers['Content-Type'] = 'application/json';
     const response = await fetch(base + '/api' + route, {
       method: payload || form ? 'POST' : 'GET', headers, body: form || (payload ? JSON.stringify(payload) : undefined),
@@ -132,8 +130,8 @@ async function runWorker({ directory, token, generation }) {
   try {
     for (const [index, client] of (generation === 1 ? clients : []).entries()) {
       const gstin = client.client_gstin;
-      await request('/close-periods', { client_gstin: gstin, filing_period: period, owner_user_id: 'fixture-ca',
-        reviewer_user_id: 'fixture-ca', due_date: `2026-04-1${index}`, expected_revision: 0 });
+      await request('/close-periods', { client_gstin: gstin, filing_period: period, owner_user_id: 'judge',
+        reviewer_user_id: 'judge', due_date: `2026-04-1${index}`, expected_revision: 0 });
       const invoice = `${names[index]},${vendor},1000,2026-03-10,180`;
       await ingest(gstin, 'pr', ['Invoice,Vendor,Taxable,Date,ITC', invoice, ...(index === 1 ? [invoice] : [])].join('\n'));
       if (!index) continue;
@@ -162,11 +160,12 @@ async function runWorker({ directory, token, generation }) {
 
 async function run() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'decisionforge-agent-demo-'));
-  const token = randomBytes(24).toString('base64url');
   let generation = 0;
   let worker;
   let port;
   let restarting = false;
+  let resetWindow = 0;
+  let resetCount = 0;
 
   async function startWorker() {
     worker = fork(__filename, ['--worker'], { windowsHide: true });
@@ -174,7 +173,7 @@ async function run() {
       once(worker, 'message', { signal: AbortSignal.timeout(12000) }),
       once(worker, 'exit').then(([code]) => { throw new Error('Synthetic worker exited during startup: ' + code); }),
     ]);
-    worker.send({ directory, token, generation: ++generation });
+    worker.send({ directory, generation: ++generation });
     [{ port }] = await ready;
   }
 
@@ -186,13 +185,13 @@ async function run() {
   }
 
   const server = http.createServer(async (req, res) => {
+    const respond = (status, body) => res.writeHead(status, {
+      'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+    }).end(JSON.stringify(body));
+    const origin = 'http://127.0.0.1:' + server.address().port;
     if (req.method === 'POST' && req.url === '/api/agent-sandbox/restart') {
-      const origin = 'http://127.0.0.1:' + server.address().port;
-      const respond = (status, body) => res.writeHead(status, {
-        'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-      }).end(JSON.stringify(body));
-      if (req.headers.authorization !== 'Bearer ' + token || (req.headers.origin && req.headers.origin !== origin)) {
-        return respond(401, { error: 'The demo token is required.' });
+      if (req.headers.origin && req.headers.origin !== origin) {
+        return respond(403, { error: 'Cross-origin demo restart is not allowed.' });
       }
       if (restarting) return respond(409, { error: 'The demo worker is already restarting.' });
       restarting = true;
@@ -200,11 +199,42 @@ async function run() {
         await stopWorker();
         await startWorker();
         const response = await fetch('http://127.0.0.1:' + port + '/api/agent-sandbox/tick', {
-          method: 'POST', headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000),
+          method: 'POST', signal: AbortSignal.timeout(10000),
         });
         return respond(response.status, await response.json());
       } catch {
         return respond(503, { error: 'Could not resume the demo worker.' });
+      } finally {
+        restarting = false;
+      }
+    }
+    if (req.method === 'POST' && req.url === '/api/demo/reset') {
+      if (req.headers.origin && req.headers.origin !== origin) {
+        return respond(403, { error: 'Cross-origin demo reset is not allowed.' });
+      }
+      const now = Date.now();
+      if (now - resetWindow >= 60_000) {
+        resetWindow = now;
+        resetCount = 0;
+      }
+      if (++resetCount > 5) {
+        return res.writeHead(429, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'Retry-After': String(Math.max(1, Math.ceil((resetWindow + 60_000 - now) / 1000))),
+        }).end(JSON.stringify({ error: 'Too many demo reset requests. Try again shortly.', code: 'RATE_LIMITED' }));
+      }
+      if (restarting) return respond(409, { error: 'The demo worker is already resetting.' });
+      restarting = true;
+      try {
+        await stopWorker();
+        const entries = await fs.readdir(directory);
+        await Promise.all(entries.map(name => fs.rm(path.join(directory, name), { recursive: true, force: true })));
+        generation = 0;
+        await startWorker();
+        return respond(200, { status: 'reset', tenant: 'public-demo' });
+      } catch {
+        return respond(503, { error: 'Could not reset the demo worker.' });
       } finally {
         restarting = false;
       }
@@ -232,7 +262,7 @@ async function run() {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     console.log(`Open http://127.0.0.1:${server.address().port}/#/close`);
-    console.log(`Temporary demo token: ${token}`);
+    console.log('Open demo mode active (no token required).');
     console.log(`Synthetic state directory: ${directory}`);
   } catch (error) {
     await stopWorker();

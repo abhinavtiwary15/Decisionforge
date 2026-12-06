@@ -10,6 +10,21 @@ DecisionForge reconciles Purchase Register invoices with GSTR-2B, flags data-qua
 - **Imports (local-only):** Purchase Register and GSTR-2B file uploads run strictly in the local Express/SQLite/Python workspace (`DECISIONFORGE_TENANT`, disabled on Vercel and demo mode) and do not write into BigQuery.
 - **Benchmark timings (unverified):** `GET /api/benchmark` serves checked-in static figures from `data/benchmark_results.csv` (pandas vs. cuDF timings) that are not live-measured or independently verified.
 
+## Judge Quick Start (Open Demo, No Token Required)
+
+Use Node.js 24 and Python 3.12 with SQLite 3.39 or later. From a fresh clone:
+
+```sh
+git clone https://github.com/abhinavtiwary25/DecisionForge.git
+cd DecisionForge
+npm ci
+python -m pip install -r pipeline/requirements.txt
+npm run build
+npm run demo:agent
+```
+
+Open the printed `http://127.0.0.1:<port>/#/close` URL directly in your browser. `npm run demo:agent` starts in `AUTH_MODE=open` (anonymous `judge` session with a simulated mailbox, scripted planner, and **Reset demo** button). Token auth remains the default outside the demo (`AUTH_MODE=token`).
+
 ## Local setup
 
 Use Node.js 24 and Python 3.12 with SQLite 3.39 or later. From the repository root:
@@ -115,7 +130,7 @@ Verify the receipt, remove the client from the firm’s token allowlists, and sw
 
 Run `npm run test:agent` for the two synthetic end-to-end agent scenarios. The [agent evaluation](docs/AGENT_EVALUATION.md) includes the observed output and the review checklist.
 
-For the interactive demo, run `npm run build` and `npm run demo:agent`. Open the loopback link printed in the terminal and sign in with its temporary token. Each run starts a new synthetic workspace. The Firm Close Board shows a missing statement, an internal duplicate, and an invoice that needs supplier outreach. The banner identifies the scripted planner and simulated mailbox. After processing the first email, select **Restart demo worker** to start a new backend process from the same local database. Run `npm run test:demo` to exercise the same walkthrough in Chrome.
+For the interactive demo, run `npm run build` and `npm run demo:agent`. Open the printed loopback URL in Chrome — no token or login is required (`AUTH_MODE=open`). Each run starts a fresh synthetic workspace. The Firm Close Board shows a missing statement, an internal duplicate, and an invoice that needs supplier outreach, while **Public demo. Synthetic data only. Do not upload real client records.** and **Reset demo** appear at the top. After processing the first email, select **Restart demo worker** to start a new backend process from the same local database. Run `npm run test:demo` to exercise the same walkthrough in Chrome.
 
 ```sh
 npm run lint

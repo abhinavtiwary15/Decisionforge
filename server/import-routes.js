@@ -6,6 +6,7 @@ const { GSTIN } = require('./read-contract');
 const { openImportStore, publicImport } = require('./import-store');
 const { ImportError, javascript, python, pruneWorkerFiles } = require('./import-processing');
 const { checkedMapping, validateTable } = require('../pipeline/parseFile');
+const { OPEN_DEMO_UPLOAD_MAX_BYTES, OPEN_DEMO_STAGE_TTL_MS } = require('./open-demo');
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const TYPES = {
@@ -16,9 +17,20 @@ const TYPES = {
 };
 const PERIOD = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-const upload = multer({ storage: multer.memoryStorage(), limits: {
-  fileSize: MAX_FILE_BYTES, files: 1, parts: 2, fields: 0, headerPairs: 30,
-} }).single('file');
+
+function createUploader(maxFileBytes) {
+  const upload = multer({ storage: multer.memoryStorage(), limits: {
+    fileSize: maxFileBytes, files: 1, parts: 2, fields: 0, headerPairs: 30,
+  } }).single('file');
+  const limitLabel = maxFileBytes === OPEN_DEMO_UPLOAD_MAX_BYTES ? '1 MiB' : '4 MiB';
+  return (req, res) => new Promise((resolve, reject) => upload(req, res, error => {
+    if (!error) return resolve();
+    reject(new ImportError(
+      error.code === 'LIMIT_FILE_SIZE' ? `Upload exceeds the ${limitLabel} limit.` : 'Send one file using the file field.',
+      error.code === 'LIMIT_FILE_SIZE' ? 413 : 400
+    ));
+  }));
+}
 
 function requestedClient(req) {
   const value = req.query.client_gstin ?? req.body?.client_gstin;
@@ -55,14 +67,6 @@ function textMatches(buffer, extension) {
   }
 }
 
-function multipart(req, res) {
-  return new Promise((resolve, reject) => upload(req, res, error => {
-    if (!error) return resolve();
-    reject(new ImportError(error.code === 'LIMIT_FILE_SIZE' ? 'Upload exceeds the 4 MiB limit.' : 'Send one file using the file field.',
-      error.code === 'LIMIT_FILE_SIZE' ? 413 : 400));
-  }));
-}
-
 function recordsWithSource(kind, documentId, client, records) {
   return records.map((row, index) => ({
     ...row,
@@ -82,13 +86,16 @@ function reconciliationSummary(rows) {
   }, { total: rows.length, clean_matches: 0, mismatches: 0, adjustments: 0, data_quality: 0, itc_at_risk_cents: 0 });
 }
 
-function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, evidenceReady) {
+function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, evidenceReady, { openMode = false } = {}) {
   let store;
   let operations = 0;
   let running = false;
+  const maxFileBytes = openMode ? OPEN_DEMO_UPLOAD_MAX_BYTES : MAX_FILE_BYTES;
+  const stageTtlMs = openMode ? OPEN_DEMO_STAGE_TTL_MS : undefined;
+  const multipart = createUploader(maxFileBytes);
 
   function getStore() {
-    if (!store) store = openImportStore(directory, tenant);
+    if (!store) store = openImportStore(directory, tenant, undefined, stageTtlMs ? { stageTtlMs } : {});
     store.prune();
     return store;
   }
@@ -438,6 +445,11 @@ function registerImportRoutes(routes, directory, tenant, trustedIntakeOrigin, ev
       const clients = localScope(req);
       if (!clients) return null;
       return store || existsSync(path.join(directory, 'imports.sqlite')) ? getStore().periodInputs(clients, keys, includeResults) : [];
+    },
+    reset() {
+      if (store || existsSync(path.join(directory, 'imports.sqlite'))) {
+        getStore().reset();
+      }
     },
     close() {
       clearInterval(timer);

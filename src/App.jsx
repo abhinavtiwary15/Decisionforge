@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from './api';
 import { pageHash, parseRoute } from './routes.mjs';
 import { useAppData } from './AppDataContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -32,6 +33,21 @@ export default function App({ signOut }) {
   const [defaultDraftType, setDefaultDraftType] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState('');
+
+  async function handleResetDemo() {
+    if (resetBusy) return;
+    setResetBusy(true);
+    setResetError('');
+    const result = await api.resetDemo();
+    if (result.error) {
+      setResetError(result.error);
+      setResetBusy(false);
+      return;
+    }
+    window.location.reload();
+  }
 
   useEffect(() => {
     const sync = () => { setRoute(parseRoute(window.location.hash)); setMobileMenuOpen(false); };
@@ -116,10 +132,29 @@ export default function App({ signOut }) {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSignOut={signOut}
+        showSignOut={session.mode !== 'open'}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <main className="flex-1 min-w-0 p-4 md:p-8 md:ml-64 min-h-screen w-full max-w-full overflow-x-hidden">
+        {session.mode === 'open' && (
+          <div role="status" aria-label="Open demo banner" className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-ink/20 bg-paper px-4 py-2 text-sm">
+            <span className="font-medium text-ink">
+              {session.demo_banner || 'Public demo. Synthetic data only. Do not upload real client records.'}
+            </span>
+            <button
+              type="button"
+              onClick={handleResetDemo}
+              disabled={resetBusy}
+              className="border border-ink/40 px-3 py-1 text-xs font-semibold btn-outline-hover disabled:opacity-50"
+            >
+              {resetBusy ? 'Resetting…' : 'Reset demo'}
+            </button>
+          </div>
+        )}
+        {resetError && (
+          <p role="alert" className="mb-4 border border-vermillion bg-paper p-3 text-vermillion">{resetError}</p>
+        )}
         {session.agent_sandbox && <AgentSandbox state={sandbox} onState={updateSandbox} />}
         {source === 'demo' && (
           <p role="status" className="mb-4 border border-brass bg-paper p-3 font-bold">DEMO DATA · Exports are disabled.</p>

@@ -8,7 +8,8 @@ const LEASE = 60 * 1000;
 const PERIOD = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const decode = value => value === null || value === undefined ? null : JSON.parse(value);
 
-function openImportStore(directory, tenant, pendingIntakeDays = Number(process.env.DECISIONFORGE_PENDING_INTAKE_DAYS || 30)) {
+function openImportStore(directory, tenant, pendingIntakeDays = Number(process.env.DECISIONFORGE_PENDING_INTAKE_DAYS || 30), options = {}) {
+  const stageTtlMs = Math.min(Math.max(Number(options.stageTtlMs) || STAGE_TTL, 60_000), STAGE_TTL * 2);
   if (!Number.isSafeInteger(pendingIntakeDays) || pendingIntakeDays < 1 || pendingIntakeDays > 365) {
     throw new Error('DECISIONFORGE_PENDING_INTAKE_DAYS must be an integer from 1 to 365.');
   }
@@ -161,7 +162,7 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
     db.prepare(`
       INSERT INTO imports(id, tenant, client, kind, status, created_at, expires_at, schema_id, staged_json)
       VALUES (?, ?, ?, ?, 'staged', ?, ?, ?, ?)
-    `).run(id, tenant, client, kind, now, now + STAGE_TTL, schemaId, JSON.stringify(data));
+    `).run(id, tenant, client, kind, now, now + stageTtlMs, schemaId, JSON.stringify(data));
     return get(client, id);
   }
 
@@ -444,9 +445,20 @@ function openImportStore(directory, tenant, pendingIntakeDays = Number(process.e
     ) WHERE version = 1 ORDER BY client, filing_period, kind`).all(tenant, JSON.stringify(clients), JSON.stringify(keys));
   }
 
+  function reset() {
+    return transaction(() => {
+      db.prepare('DELETE FROM intake_receipts WHERE import_id IN (SELECT id FROM imports WHERE tenant = ?)').run(tenant);
+      db.prepare('DELETE FROM intake_documents WHERE tenant = ?').run(tenant);
+      db.prepare('DELETE FROM reconciliation_results WHERE tenant = ?').run(tenant);
+      db.prepare('DELETE FROM mapping_approvals WHERE tenant = ?').run(tenant);
+      db.prepare('DELETE FROM mappings WHERE tenant = ?').run(tenant);
+      db.prepare('DELETE FROM imports WHERE tenant = ?').run(tenant);
+    });
+  }
+
   return { get, prune, stage, receiveIntake, intakeReceipts, mapping, saveMapping, commit, reconciliationFor, claim, finish,
     mappingApproval, approveMapping, qualityFlags, completedRows, findLocalRow, reconciliationPage, periodInputs, importExceptions, reconciliationSnapshot,
-    qualitySnapshot,
+    qualitySnapshot, reset,
     close: () => db.close() };
 }
 

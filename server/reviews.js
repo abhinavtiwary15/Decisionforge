@@ -90,6 +90,11 @@ function registerReviewRoutes(routes, { findInvoice, dataDir, demoMode }) {
   routes.get('/reconciliation/review', review);
   routes.post('/reconciliation/review', review);
   return {
+    reset() {
+      if (database || require('node:fs').existsSync(path.join(process.env.DECISIONFORGE_REVIEW_DIR || path.join(dataDir, 'local-reviews'), 'reviews.sqlite'))) {
+        store().prepare('DELETE FROM reviews').run();
+      }
+    },
     close() {
       if (database) {
         database.close();

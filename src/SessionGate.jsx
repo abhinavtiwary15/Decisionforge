@@ -46,7 +46,19 @@ export default function SessionGate({ children }) {
     };
     window.addEventListener('decisionforge:unauthorized', logout);
     const saved = sessionStorage.getItem(sessionKey);
-    if (saved) void signIn(saved);
+    if (saved) {
+      void signIn(saved);
+    } else {
+      const controller = new AbortController();
+      request.current = controller;
+      void api.getHealth(controller.signal).then(async health => {
+        if (controller.signal.aborted || health.data?.auth_mode !== 'open') return;
+        const result = await api.getSession(controller.signal);
+        if (controller.signal.aborted) return;
+        if (!result.error && result.data?.mode === 'open') setSession(result.data);
+        else if (result.error) setError(result.error);
+      });
+    }
     return () => {
       request.current?.abort();
       window.removeEventListener('decisionforge:unauthorized', logout);

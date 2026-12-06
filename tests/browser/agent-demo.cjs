@@ -15,15 +15,14 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
   let recording;
   let downloads;
   try {
-    const { url, token } = await new Promise((resolve, reject) => {
+    const { url } = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Synthetic demo startup timed out.')), 12000);
       child.once('exit', code => { clearTimeout(timer); reject(new Error('Synthetic demo exited: ' + code)); });
       let output = '';
       child.stdout.on('data', data => {
         output += data;
         const url = /Open (http:\/\/127\.0\.0\.1:\d+\/#\/close)/.exec(output)?.[1];
-        const token = /Temporary demo token: ([\w-]+)/.exec(output)?.[1];
-        if (url && token) { clearTimeout(timer); resolve({ url, token }); }
+        if (url && output.includes('Open demo mode active')) { clearTimeout(timer); resolve({ url }); }
       });
     });
     browser = await puppeteer.launch({
@@ -65,8 +64,9 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
         !element.disabled && element.textContent.trim() === value).click(), text);
     }
     await page.goto(url);
-    await page.type('input[type=password]', token);
-    await click('Sign in');
+    await visible('Public demo. Synthetic data only. Do not upload real client records.');
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector('button[aria-label="Sign out"]'))), false);
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector('input[type="password"]'))), false);
     await visible('SYNTHETIC DEMO · Scripted planner and simulated mailbox');
     await visible('Missing GSTR-2B statement');
     await visible('Internal preparer review');
@@ -96,8 +96,10 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     await click('Process queued actions');
     await visible('1 first emails');
     await caption('The worker sends only the approved first email. The reminder waits for its scheduled time.');
-    const unauthenticatedRestart = await fetch(origin + '/api/agent-sandbox/restart', { method: 'POST' });
-    assert.equal(unauthenticatedRestart.status, 401);
+    const crossOriginRestart = await fetch(origin + '/api/agent-sandbox/restart', {
+      method: 'POST', headers: { Origin: 'http://evil.example' },
+    });
+    assert.equal(crossOriginRestart.status, 403);
     await click('Restart demo worker');
     await visible('Worker restarted · Run 2');
     await visible('1 first emails · 0 reminders');
@@ -131,7 +133,7 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     assert.equal(await page.evaluate(() => [...document.querySelectorAll('details[open] li p:first-child')]
       .some(label => label.textContent === 'Reminder · Canceled')), true);
     await caption('The case history records the canceled reminder and the CA’s sign-off.', 'details[open] ol');
-    await visible('Closed · Owner fixture-ca');
+    await visible('Closed · Owner judge');
     await page.evaluate(() => { location.hash = '#/close'; });
     await visible('Missing GSTR-2B statement');
     const card = await page.waitForFunction(() => [...document.querySelectorAll('article')].find(element => element.innerText.includes('09CCCCC2222C1Z3')));
@@ -140,7 +142,7 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     await visible('2 source rows');
     await page.type('textarea[name=disposition]', 'Review the remaining unmatched statement row next month.');
     await click('Sign this version');
-    await visible('Version 1 signed by fixture-ca');
+    await visible('Version 1 signed by judge');
     await caption('The signed working paper preserves the reconciled rows and carries outstanding work into the next period.', '[aria-label="Close pack"]');
     downloads = await fs.mkdtemp(path.join(os.tmpdir(), 'df-demo-pack-'));
     const cdp = await page.createCDPSession();
@@ -158,6 +160,9 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     assert.ok(pdf?.toString('binary').startsWith('%PDF-'), 'The signed pack should download as a PDF.');
     assert.match(pdf.toString('binary'), /\/FontFile2\b/);
     if (process.env.DF_SIGNED_PACK_PDF_PATH) await fs.writeFile(process.env.DF_SIGNED_PACK_PDF_PATH, pdf, { flag: 'wx' });
+    await click('Reset demo');
+    await visible('Vendor follow-up needs approval');
+    await visible('0 first emails · 0 reminders · Worker running');
     assert.deepEqual(errors, []);
     console.log('Demo browser: three blockers → scripted investigation → one simulated email → worker restarted, no replay → canceled reminder → corrected evidence → signed pack PDF downloaded');
   } finally {

@@ -541,6 +541,19 @@ function registerCaseRoutes(routes, { findInvoice, localRows, hasStatement, peri
     } finally {
       ticking = false;
     }
+  }, reset() {
+    if (!db && !existsSync(database)) return;
+    transaction(connection => {
+      for (const table of [
+        'case_events', 'case_outbox', 'outreach_contact_versions', 'case_outreach',
+        'case_agent_runs', 'case_agent_waits', 'case_signoffs', 'case_evidence',
+        'close_handoffs', 'close_packs', 'client_intake_requests', 'close_assignments',
+        'firm_memory_versions', 'cases', 'close_periods',
+      ]) {
+        connection.exec(`DELETE FROM ${table}`);
+      }
+    });
+    investigations.clear();
   }, close() {
     if (db) {
       db.close();

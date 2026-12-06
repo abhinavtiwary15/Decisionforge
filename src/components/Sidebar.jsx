@@ -13,7 +13,7 @@ const navItems = [
   { id: 'reports',   label: 'Reports & Analytics',       icon: 'analytics' },
 ];
 
-export default function Sidebar({ currentPage, canOpenInvoice, setCurrentPage, mobileOpen, onCloseMobile, onOpenSettings, onSignOut }) {
+export default function Sidebar({ currentPage, canOpenInvoice, setCurrentPage, mobileOpen, onCloseMobile, onOpenSettings, onSignOut, showSignOut = true }) {
   const { profile } = useAppData();
   const auditorName = profile?.name || 'No preparer set';
   const auditorRole = profile?.role || '';
@@ -125,8 +125,10 @@ export default function Sidebar({ currentPage, canOpenInvoice, setCurrentPage, m
             <p className="text-xs font-semibold truncate" style={{ color: '#F3EEE2' }}>{auditorName}</p>
             <p className="text-[10px] font-mono truncate" style={{ color: 'rgba(243,238,226,0.55)' }}>{auditorRole}</p>
           </div>
-          <button type="button" onClick={onSignOut} aria-label="Sign out" title="Sign out"
-            className="w-7 h-7 text-paper"><span className="material-symbols-outlined text-lg">logout</span></button>
+          {showSignOut && onSignOut && (
+            <button type="button" onClick={onSignOut} aria-label="Sign out" title="Sign out"
+              className="w-7 h-7 text-paper"><span className="material-symbols-outlined text-lg">logout</span></button>
+          )}
           {/* Settings gear — opens slide-over panel */}
           <button
             type="button"

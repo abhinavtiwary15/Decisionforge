@@ -1,14 +1,19 @@
 const { createHash } = require('node:crypto');
 const { GSTIN } = require('./read-contract');
+const { OPEN_DEMO_USER, isOpenAuthMode } = require('./open-demo');
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const WINDOW = 60_000;
 
-function createAccess(config = process.env.ACCESS_USERS_JSON) {
+function createAccess(config = process.env.ACCESS_USERS_JSON, mode = process.env.AUTH_MODE) {
+  const openMode = isOpenAuthMode(mode);
+  if (openMode && String(config || '').trim()) {
+    throw new Error('Cannot start with both AUTH_MODE=open and ACCESS_USERS_JSON configured.');
+  }
   const users = new Map();
   const owners = new Map();
   const namedFirms = new Set();
-  if (config) {
+  if (!openMode && config) {
     try {
       const entries = JSON.parse(config);
       if (!Array.isArray(entries) || entries.length > 1000) throw new Error();
@@ -52,10 +57,20 @@ function createAccess(config = process.env.ACCESS_USERS_JSON) {
     const route = req.path.toLowerCase().replace(/\/$/, '');
     if (route === '/health' && ['GET', 'HEAD'].includes(req.method)) return next();
     res.set('Cache-Control', 'no-store');
+    const now = Date.now();
+    if (openMode) {
+      if (limited('open:' + (req.socket?.remoteAddress || 'unknown'), 240, res, now)) return;
+      if (route === '/cache-stats' && !OPEN_DEMO_USER.admin) return forbidden(res);
+      req.auth = OPEN_DEMO_USER;
+      req.namedFirm = true;
+      req.caseMembers = client => OPEN_DEMO_USER.clients.includes(client)
+        ? [{ user_id: OPEN_DEMO_USER.user_id, role: OPEN_DEMO_USER.case_role }]
+        : [];
+      return next();
+    }
     const match = /^Bearer ([!-~]{16,256})$/i.exec(req.get('authorization') || '');
     const key = match && digest(match[1]);
     const user = key && users.get(key);
-    const now = Date.now();
     if (!user) {
       if (limited('ip:' + req.socket.remoteAddress, 30, res, now)) return;
       res.set('WWW-Authenticate', 'Bearer');
