@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 
-const button = 'border border-ink/40 px-3 py-2 text-sm font-semibold btn-outline-hover disabled:opacity-50';
+const button = 'df-button df-button-secondary';
 const labels = { pr: 'Purchase register', gstr2b: 'GSTR-2B statement' };
 
 export default function IntakeRequestsPanel({ period, suggestedKinds = [] }) {
@@ -41,7 +41,7 @@ export default function IntakeRequestsPanel({ period, suggestedKinds = [] }) {
   }
 
   return (
-    <section aria-label="Document requests" className="border border-ink/20 p-4 text-sm space-y-3">
+    <section aria-label="Document requests" className="border p-4 text-sm space-y-3" style={{ borderColor: 'var(--ws-border)' }}>
       <h3 className="font-semibold text-base">Client document requests</h3>
       {error && <p className="text-vermillion" role="alert">{error}</p>}
       {!data && !error && <p role="status">Loading requests…</p>}
@@ -59,7 +59,7 @@ export default function IntakeRequestsPanel({ period, suggestedKinds = [] }) {
         <button type="submit" className={button} disabled={busy}>Create upload link</button>
       </form>}
       {link && <label className="block">Upload link · Copy before leaving this panel
-        <input className="block w-full border p-2" readOnly value={link.url} onFocus={event => event.target.select()} />
+        <input className="ws-field block mt-1" readOnly value={link.url} onFocus={event => event.target.select()} />
       </label>}
       {data?.data.length > 0 && <ul className="divide-y divide-ink/10">{data.data.map(request => <li key={request.id} className="py-2 space-y-1">
         <p>{request.kinds.map(kind => labels[kind]).join(' and ')} · {request.revoked_at ? 'Revoked' :

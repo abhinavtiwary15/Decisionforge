@@ -1,146 +1,115 @@
-import React from 'react';
-import { useAppData } from '../AppDataContext';
+import { useRef, useState } from 'react';
+import {
+  ArrowLeft, ArrowRight, BookOpen, Building2, ChevronRight, ClipboardList, Files, Globe,
+  Landmark, ListChecks, X,
+} from 'lucide-react';
+import { documentationPath, workspaceRoutes } from '../routes.mjs';
 
-const navItems = [
-  { id: 'dashboard', label: 'Dashboard Overview',        icon: 'dashboard' },
-  { id: 'close',     label: 'Firm Close Board',           icon: 'assignment' },
-  { id: 'risk',      label: 'Risk Analysis',             icon: 'warning' },
-  { id: 'ledger',    label: 'GST Reconciliation Ledger', icon: 'account_balance' },
-  { id: 'mismatch',  label: 'Mismatch Review',           icon: 'rule' },
-  { id: 'vendor',    label: 'Vendor Management',         icon: 'store' },
-  { id: 'invoice',   label: 'Invoice Detail',            icon: 'description' },
-  { id: 'upload',    label: 'Import Purchase Register',  icon: 'upload' },
-  { id: 'reports',   label: 'Reports & Analytics',       icon: 'analytics' },
+const groups = [
+  { id: 'firm', label: 'Firm overview', Icon: ClipboardList },
+  { id: 'review', label: 'Reconciliation', Icon: Landmark },
+  { id: 'vendors', label: 'Vendors & evidence', Icon: Building2 },
+  { id: 'imports', label: 'Imports & reporting', Icon: Files },
 ];
 
-export default function Sidebar({ currentPage, canOpenInvoice, setCurrentPage, mobileOpen, onCloseMobile, onOpenSettings, onSignOut, showSignOut = true }) {
-  const { profile } = useAppData();
-  const auditorName = profile?.name || 'No preparer set';
-  const auditorRole = profile?.role || '';
+export function workspacePageTitle(page) {
+  return workspaceRoutes.find(route => route.id === page)?.label || 'Workspace';
+}
 
-  return (
-    <>
-      {/* Mobile Backdrop Overlay */}
-      {mobileOpen && (
-        <div
-          onClick={onCloseMobile}
-          className="fixed inset-0 bg-black/60 z-40 md:hidden backdrop-blur-xs transition-opacity"
-        />
-      )}
+function Destinations({ group, currentPage, canOpenInvoice, onNavigate }) {
+  return <ul>{workspaceRoutes.filter(route => route.group === group).map(({ id, label }) => {
+    const disabled = id === 'invoice' && !canOpenInvoice;
+    return <li key={id}><button className="df-nav-item" type="button" disabled={disabled}
+      title={disabled ? 'Open an invoice from the ledger first' : undefined}
+      aria-current={currentPage === id ? 'page' : undefined} onClick={() => onNavigate(id)}>
+      <span>{label}</span><ChevronRight size={14} aria-hidden="true" />
+    </button></li>;
+  })}</ul>;
+}
 
-      <nav
-        className={`w-64 h-screen fixed left-0 top-0 flex flex-col z-50 border-r border-white border-opacity-10 font-sans transition-transform duration-200 ease-in-out ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
-        }`}
-        style={{ backgroundColor: '#1B1811', color: '#F3EEE2' }}
-      >
-        {/* Brand Header */}
-        <div className="p-6 border-b border-white border-opacity-10 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 flex items-center justify-center shrink-0" style={{ backgroundColor: '#A9781E', borderRadius: '2px' }}>
-              <span className="material-symbols-outlined text-xl" style={{ color: '#F3EEE2' }}>account_balance</span>
-            </div>
-            <div>
-              <h2 className="font-fraunces text-lg font-bold leading-tight" style={{ color: '#F3EEE2' }}>DecisionForge</h2>
-              <p className="font-sans text-xs" style={{ color: 'rgba(243,238,226,0.6)' }}>Audit Ledger Portal</p>
-            </div>
-          </div>
-          {/* Close button for mobile inside drawer */}
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            className="md:hidden text-paper opacity-60 hover:opacity-100 p-1"
-          >
-            <span className="material-symbols-outlined text-xl">close</span>
+function ReviewAction({ onNavigate }) {
+  return <button type="button" className="df-sidebar-action" onClick={() => onNavigate('mismatch')}>
+    Run Mismatch Review <ArrowRight size={16} aria-hidden="true" />
+  </button>;
+}
+
+export function WorkspaceDrawerLinks(props) {
+  return <nav className="df-sidebar" aria-label="Workspace">
+    <ReviewAction onNavigate={props.onNavigate} />
+    {groups.map(group => <div className="df-sidebar-group" key={group.id}>
+      <h3 className="df-caption">{group.label}</h3>
+      <Destinations group={group.id} {...props} />
+    </div>)}
+    <div className="df-drawer-links">
+      <a href={documentationPath()}><BookOpen size={17} aria-hidden="true" /> Help & Documentation</a>
+      <a href="/"><ArrowLeft size={17} aria-hidden="true" /> Back to Website</a>
+    </div>
+  </nav>;
+}
+
+export default function Sidebar(props) {
+  const [open, setOpen] = useState(null);
+  const [intent, setIntent] = useState(null);
+  const triggers = useRef(new Map());
+  const active = workspaceRoutes.find(route => route.id === props.currentPage)?.group;
+  const group = groups.find(item => item.id === open);
+
+  function collapse() {
+    triggers.current.get(open)?.focus();
+    setOpen(null);
+  }
+
+  function toggle(id, fromKeyboard) {
+    setOpen(open === id ? null : id);
+    setIntent(null);
+    if (open !== id && fromKeyboard) requestAnimationFrame(() => {
+      document.querySelector('#workspace-category .df-nav-item:not(:disabled)')?.focus({ preventScroll: true });
+    });
+  }
+
+  return <nav className="df-dock" aria-label="Workspace" data-expanded={Boolean(group)} onKeyDown={event => {
+    if (event.key === 'Escape' && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      collapse();
+    }
+  }}>
+    <div className="df-dock-rail">
+      <div className="df-dock-categories">
+        {groups.map(({ id, label, Icon }) => <div className="df-dock-control" key={id}>
+          <button type="button" className="df-dock-button" aria-label={label} aria-expanded={open === id}
+            aria-controls="workspace-category" data-current={active === id}
+            ref={element => { if (element) triggers.current.set(id, element); else triggers.current.delete(id); }}
+            onMouseEnter={() => setIntent(id)} onMouseLeave={() => setIntent(null)}
+            onFocus={event => { if (event.currentTarget.matches(':focus-visible')) setIntent(id); }}
+            onBlur={() => setIntent(null)} onClick={event => toggle(id, event.detail === 0)}>
+            <Icon size={21} strokeWidth={1.65} aria-hidden="true" />
           </button>
-        </div>
-
-        {/* Primary Action Button */}
-        <div className="p-4">
-          <button
-            type="button"
-            onClick={() => { setCurrentPage('mismatch'); onCloseMobile?.(); }}
-            className="w-full py-2.5 px-4 font-sans font-semibold text-sm flex items-center justify-center gap-2 transition-opacity hover:opacity-90"
-            style={{ backgroundColor: '#A9781E', color: '#F3EEE2', border: '1px solid #A9781E', borderRadius: '0px' }}
-          >
-            <span className="material-symbols-outlined text-sm">play_arrow</span>
-            Run Mismatch Review
-          </button>
-        </div>
-
-        {/* Nav List */}
-        <ul className="flex-1 px-3 py-2 space-y-0.5 overflow-y-auto">
-          {navItems.map((item) => {
-            const isActive = currentPage === item.id;
-            return (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  disabled={item.id === 'invoice' && !canOpenInvoice}
-                  title={item.id === 'invoice' && !canOpenInvoice ? 'Open an invoice from the ledger first' : undefined}
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => { setCurrentPage(item.id); onCloseMobile?.(); }}
-                  className={`w-full text-left flex items-center gap-3 px-3 py-2.5 transition-colors border-l-2 font-sans text-sm disabled:opacity-50 ${
-                    isActive ? 'nav-active' : 'nav-hover'
-                  }`}
-                  style={
-                    isActive
-                      ? {
-                          borderLeftColor: '#A9781E',
-                          backgroundColor: 'rgba(243,238,226,0.08)',
-                          color: '#A9781E',
-                        }
-                      : {
-                          borderLeftColor: 'transparent',
-                          backgroundColor: 'transparent',
-                          color: 'rgba(243,238,226,0.75)',
-                        }
-                  }
-                >
-                  <span
-                    className="material-symbols-outlined text-[20px] shrink-0"
-                    style={{ color: isActive ? '#A9781E' : 'rgba(243,238,226,0.75)' }}
-                  >
-                    {item.icon}
-                  </span>
-                  <span style={{ color: 'inherit' }}>{item.label}</span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-
-        {/* Footer Info */}
-        <div
-          className="p-3 flex items-center gap-3"
-          style={{ borderTop: '1px solid rgba(243,238,226,0.10)' }}
-        >
-          <div
-            className="w-8 h-8 flex items-center justify-center font-mono text-sm shrink-0"
-            style={{ backgroundColor: 'rgba(243,238,226,0.10)', color: '#F3EEE2', borderRadius: '2px' }}
-          >
-            CA
-          </div>
-          <div className="overflow-hidden flex-1">
-            <p className="text-xs font-semibold truncate" style={{ color: '#F3EEE2' }}>{auditorName}</p>
-            <p className="text-[10px] font-mono truncate" style={{ color: 'rgba(243,238,226,0.55)' }}>{auditorRole}</p>
-          </div>
-          {showSignOut && onSignOut && (
-            <button type="button" onClick={onSignOut} aria-label="Sign out" title="Sign out"
-              className="w-7 h-7 text-paper"><span className="material-symbols-outlined text-lg">logout</span></button>
-          )}
-          {/* Settings gear — opens slide-over panel */}
-          <button
-            type="button"
-            onClick={() => { onOpenSettings?.(); onCloseMobile?.(); }}
-            title="Settings"
-            className="w-7 h-7 flex items-center justify-center opacity-50 hover:opacity-100 transition-opacity shrink-0"
-            style={{ color: '#F3EEE2' }}
-          >
-            <span className="material-symbols-outlined text-[18px]">settings</span>
-          </button>
-        </div>
-      </nav>
-    </>
-  );
+          <span className="df-dock-tooltip" aria-hidden="true" data-shown={intent === id && open !== id}>{label}</span>
+        </div>)}
+      </div>
+      <div className="df-dock-control df-dock-review">
+        <button type="button" className="df-dock-button" aria-label="Run Mismatch Review"
+          onClick={() => { setOpen(null); props.onNavigate('mismatch'); }}><ListChecks size={21} strokeWidth={1.65} aria-hidden="true" /></button>
+        <span className="df-dock-tooltip" aria-hidden="true">Run Mismatch Review</span>
+      </div>
+      <div className="df-dock-footer">
+        <div className="df-dock-control"><a className="df-dock-button" href={documentationPath()} aria-label="Help & Documentation">
+          <BookOpen size={20} strokeWidth={1.65} aria-hidden="true" /></a>
+          <span className="df-dock-tooltip" aria-hidden="true">Help & Documentation</span></div>
+        <div className="df-dock-control"><a className="df-dock-button" href="/" aria-label="Back to Website">
+          <Globe size={20} strokeWidth={1.65} aria-hidden="true" /></a>
+          <span className="df-dock-tooltip" aria-hidden="true">Back to Website</span></div>
+      </div>
+    </div>
+    <div id="workspace-category" className="df-dock-panel" inert={!group}>
+      {group && <section className="df-dock-panel-content" key={group.id} aria-label={group.label}>
+        <header><h2>{group.label}</h2>
+          <button type="button" className="df-icon-button" aria-label="Collapse navigation panel" onClick={collapse}><X size={18} aria-hidden="true" /></button>
+        </header>
+        <Destinations group={group.id} {...props} />
+        {group.id === 'review' && <ReviewAction onNavigate={props.onNavigate} />}
+      </section>}
+    </div>
+  </nav>;
 }

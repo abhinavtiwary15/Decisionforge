@@ -1,3 +1,5 @@
+import { brand } from './brand.mjs';
+
 const reportTitles = {
   summary: 'Summary risk report',
   detailed: 'Detailed mismatch audit log',
@@ -56,7 +58,7 @@ export function createSectionPdf(PDFDocument, font, { title, cover, sections, fo
     doc.text(text);
     if (devanagari) doc.endMarkedContent();
   }
-  doc.fontSize(20).text('DecisionForge');
+  doc.fontSize(20).text(brand.name);
   doc.fontSize(14).text(title);
   doc.fontSize(9);
   cover.forEach(write);

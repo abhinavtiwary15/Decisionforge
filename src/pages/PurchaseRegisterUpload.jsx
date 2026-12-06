@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api';
+import { WorkspaceHeader } from '../components/FinancialView';
 import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 
@@ -26,8 +27,8 @@ const STATUS = {
   failed: 'Rows stored locally. Reconciliation failed.',
   expired: 'The uncommitted upload expired. Ask the CA for a new upload link.',
 };
-const inputClass = 'w-full border border-ink/25 bg-paper p-2 text-sm';
-const buttonClass = 'border border-ink/50 px-4 py-2 font-semibold text-sm disabled:opacity-50';
+const inputClass = 'ws-field';
+const buttonClass = 'df-button df-button-secondary';
 
 function suggestMapping(columns) {
   const compact = value => value.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -177,17 +178,16 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
   }
 
   return (
-    <div className="max-w-5xl space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="page-title">Import Purchase Register or GSTR-2B</h1>
+    <div className="ws-page ws-secondary ws-import">
+      <WorkspaceHeader title="Import Purchase Register or GSTR-2B" description="Stage source files, review mappings, and check import receipts.">
         <button type="button" className={buttonClass} onClick={() => setCurrentPage('dashboard')}>Back to dashboard</button>
-      </header>
+      </WorkspaceHeader>
       {(disabled || context?.source === 'demo') ? (
         <p role="alert">Imports are disabled in this deployment. Use the local app with durable storage.</p>
       ) : <>
         {error && <p role="alert" className="border border-vermillion p-3 text-vermillion">{error}</p>}
         {!job && (
-          <div className="grid gap-4 border border-ink/20 bg-paper p-4">
+          <div className="ws-panel ws-panel-body ws-upload-inputs">
             <label>Client GSTIN
               <input className={inputClass} list="import-clients" value={client} disabled={busy} onChange={event => { setClient(event.target.value); setJob(null); setOffset(0); }} maxLength={15} />
               <datalist id="import-clients">{clients.map(item => <option key={item.client_gstin} value={item.client_gstin}>{item.client_name}</option>)}</datalist>
@@ -197,7 +197,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
                 <option value="pr">Purchase Register</option><option value="gstr2b">GSTR-2B</option>
               </select>
             </label>
-            <label className="block border border-dashed border-ink/25 p-3"
+            <label className="ws-file-target"
               onDragOver={event => event.preventDefault()}
               onDrop={event => { event.preventDefault(); setFile(event.dataTransfer.files[0] || null); }}>
               Choose or drop a file, up to {context.session.mode === 'open' ? '1 MiB' : '4 MiB'}
@@ -205,7 +205,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
                 onChange={event => setFile(event.target.files[0] || null)} />
             </label>
             {file && <p className="break-all text-sm">Selected file · {file.name}</p>}
-            <button type="button" className={buttonClass} disabled={busy || !file || !client.trim()} onClick={stage}>Stage file</button>
+            <button type="button" className="df-button ws-dark" disabled={busy || !file || !client.trim()} onClick={stage}>Stage file</button>
             <label>Check a previous import ID
               <input className={inputClass} value={lookupId} onChange={event => setLookupId(event.target.value)} />
             </label>
@@ -220,7 +220,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
         {job?.status === 'awaiting_counterpart' && !job.filing_period &&
           <p role="status">Filing period unresolved. Re-stage the file with a verified period to reconcile it.</p>}
         {job && (
-          <section className="space-y-4 border border-ink/20 bg-paper p-4">
+          <section className="ws-panel ws-panel-body space-y-4">
             <p role="status" className="font-semibold">{STATUS[job.status]}</p>
             <p className="break-all font-mono text-xs">Import {job.import_id} · {job.client_gstin}</p>
             <SectionSummary summary={job.section_summary} />
@@ -245,7 +245,7 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
                   <input type="checkbox" checked={approveMapping} onChange={event => setApproveMapping(event.target.checked)} className="mr-2" />
                   Approve this mapping for future files with these headers
                 </label>}
-                <button type="button" className={buttonClass} disabled={busy} onClick={commit}>Commit import</button>
+                <button type="button" className="df-button ws-dark" disabled={busy} onClick={commit}>Commit import</button>
               </>
             ) : (
               <>
@@ -260,8 +260,8 @@ export default function PurchaseRegisterUpload({ setCurrentPage, intakeClient, i
                   {' · '}Data quality {job.reconciliation.data_quality} · Adjustments {job.reconciliation.adjustments}
                 </p>}
                 {resultPage.error && <p role="alert">{resultPage.error}</p>}
-                {results && <div className="space-y-2 overflow-x-auto">
-                  <table className="w-full text-left text-sm">
+                {results && <div className="ws-table-wrap space-y-2">
+                  <table className="ws-table">
                     <thead><tr><th>Invoice</th><th>Vendor GSTIN</th><th>Outcome</th><th>ITC at risk</th></tr></thead>
                     <tbody>{results.data.map(row => (
                       <tr key={row.reconciliation_id} className="border-t border-ink/10">

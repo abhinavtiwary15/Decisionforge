@@ -54,6 +54,8 @@ test('G03 hash routes round-trip screen and reconciliation identity', async () =
   const id = 'a'.repeat(64);
   assert.deepEqual(parseRoute(pageHash('invoice', id)), { page: 'invoice', id });
   assert.deepEqual(parseRoute('#/ledger'), { page: 'ledger' });
+  const gstin = '07FTCJJ3204D7Z5';
+  assert.deepEqual(parseRoute(pageHash('ledger', gstin)), { page: 'ledger', ledgerVendor: gstin });
   assert.deepEqual(parseRoute('#/invoice/invalid'), { page: 'dashboard' });
   console.log('Hash routes:', pageHash('ledger'), pageHash('invoice', id));
 });

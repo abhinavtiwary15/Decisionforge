@@ -1,4 +1,5 @@
 import { createSectionPdf, renderPdf } from './reports.mjs';
+import { brand } from './brand.mjs';
 
 const display = value => value == null || value === '' ? 'Unavailable' : String(value);
 const readable = value => display(value).replaceAll('_', ' ').toLowerCase();
@@ -76,7 +77,7 @@ export function createClosePackPdf(PDFDocument, font, record) {
   const { assignment, summary, row_count, reconciled_at } = record.payload;
   const cover = [
     `Client GSTIN ${display(assignment.client_gstin)} | Filing period ${display(assignment.filing_period)} | Version ${record.version}`,
-    `DecisionForge approval by ${record.signer} | Signed UTC ${utc(record.signed_at)}`,
+    `${brand.name} approval by ${record.signer} | Signed UTC ${utc(record.signed_at)}`,
     fields('Payload SHA-256', record.digest),
     fields('Reconciled UTC', utc(reconciled_at)),
     `Rows ${row_count} | Clean matches ${display(summary.clean_matches)} | Mismatches ${display(summary.mismatches)} | Data quality flags ${display(summary.data_quality)}`,
@@ -84,7 +85,7 @@ export function createClosePackPdf(PDFDocument, font, record) {
   ];
   if (record.carry_period) cover.push(fields('Carry-forward period', record.carry_period), fields('CA disposition', record.disposition));
   return createSectionPdf(PDFDocument, font, { title: 'Signed close working paper', cover, flowRecords: true,
-    footer: `DecisionForge | ${display(assignment.client_gstin)} | ${display(assignment.filing_period)} | Version ${record.version}`,
+    footer: `${brand.name} | ${display(assignment.client_gstin)} | ${display(assignment.filing_period)} | Version ${record.version}`,
     sections: closePackSections(record.payload), emptyText: 'No items in this section.' });
 }
 

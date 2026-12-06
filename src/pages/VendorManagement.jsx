@@ -1,10 +1,18 @@
-import React, { useState, useEffect } from 'react';
+﻿import { useState } from 'react';
+import { ArrowRight } from 'lucide-react';
 import { api, safeStr, safeFloat } from '../api';
 import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
-import { SkeletonStatStrip, SkeletonTable } from '../components/Skeleton';
+import { SkeletonTable } from '../components/Skeleton';
+import { formatCount, formatINR, WorkspaceHeader } from '../components/FinancialView';
+import { pageHash } from '../routes.mjs';
 
-// Derive compliance tier from match_rate (same thresholds as before).
+const tiers = {
+  EXCELLENT: { label: 'Excellent', tone: 'success' },
+  ATTENTION: { label: 'Needs attention', tone: 'warning' },
+  INTERVENTION: { label: 'Intervention required', tone: 'critical' },
+};
+
 function getTier(matchRate) {
   if (matchRate >= 95) return 'EXCELLENT';
   if (matchRate >= 80) return 'ATTENTION';
@@ -12,159 +20,68 @@ function getTier(matchRate) {
 }
 
 export default function VendorManagement() {
-  const { bigqueryAvailable } = useAppData();
-  const preferredSource = bigqueryAvailable === false ? 'local' : undefined;
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterStatus, setFilterStatus] = useState('');
+  const { bigqueryAvailable, source } = useAppData();
+  const preferredSource = bigqueryAvailable ? undefined : 'local';
+  const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
   const result = useScopedData(preferredSource || 'default', signal => api.getVendorSummary('', signal, preferredSource));
-  const loading = result.loading;
-  const fetchError = result.error;
-  const vendorRegistry = (result.data || []).map(vendor => ({
-    ...vendor,
-    complianceRate: safeFloat(vendor.match_rate),
-    tier: getTier(safeFloat(vendor.match_rate)),
-  }));
+  const records = (result.data || []).map(vendor => ({ ...vendor, tier: getTier(safeFloat(vendor.match_rate)) }));
+  const visible = records.filter(vendor =>
+    (!status || vendor.tier === status) &&
+    [vendor.vendor_name, vendor.vendor_gstin].some(value => safeStr(value).toLowerCase().includes(search.trim().toLowerCase())));
+  const sourceLabel = source === 'demo' ? 'Synthetic fixtures' : preferredSource === 'local' ? 'Imported locally' : 'BigQuery (cloud)';
 
-  const filtered = vendorRegistry.filter(v => {
-    const s = searchQuery.toLowerCase();
-    const matchesSearch =
-      safeStr(v.vendor_name).toLowerCase().includes(s) ||
-      safeStr(v.vendor_gstin).toLowerCase().includes(s);
-    const matchesStatus = filterStatus ? v.tier === filterStatus : true;
-    return matchesSearch && matchesStatus;
-  });
-
-  const totalVendors    = vendorRegistry.length;
-  const criticalVendors = vendorRegistry.filter(v => v.tier === 'INTERVENTION').length;
-  const totalITCRisk    = vendorRegistry.reduce((acc, v) => acc + safeFloat(v.total_itc_at_risk), 0);
-
-  if (loading) {
-    return (
-      <div className="space-y-6 font-sans">
-        <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
-          <div>
-            <h1 className="page-title opacity-25">Vendor Compliance Registry</h1>
-            <p className="body-secondary mt-1">Supplier compliance scoring based on GST portal filing promptness...</p>
-          </div>
-        </div>
-        <SkeletonStatStrip cards={3} />
-        <div className="mt-6">
-          <SkeletonTable rows={10} cols={8} />
-        </div>
-      </div>
-    );
-  }
-
-  if (fetchError) return <section>
-    <h1 className="page-title">Vendor Compliance Registry</h1>
-    <p role="alert" className="text-vermillion">Could not load vendor data: {fetchError}</p>
-  </section>;
-
-  return (
-    <div className="space-y-6 font-sans">
-      <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
-        <div>
-          <h1 className="page-title">Vendor Compliance Registry</h1>
-          <p className="body-secondary mt-1">
-            Supplier compliance scoring based on GST portal filing promptness and reconciliation metrics.
-          </p>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-paper p-4 border border-ink border-opacity-15">
-          <p className="label-caps">Tracked Suppliers</p>
-          <p className="font-mono text-xl font-bold text-brass mt-1 tabular-nums">{totalVendors}</p>
-          <p className="text-[10px] text-ink-55 mt-1">Actively filing GSTR-1 returns</p>
-        </div>
-        <div className="bg-paper p-4 border border-ink border-opacity-15 border-l-2 border-l-vermillion">
-          <p className="label-caps text-vermillion!">Intervention Required</p>
-          <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{criticalVendors}</p>
-          <p className="text-[10px] text-ink-55 mt-1">Suppliers with compliance &lt;80%</p>
-        </div>
-        <div className="bg-paper p-4 border border-ink border-opacity-15">
-          <p className="label-caps">Aggregate Withheld Credit</p>
-          <p className="font-mono text-xl font-bold text-brass mt-1 tabular-nums">
-            ₹{totalITCRisk.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-          </p>
-          <p className="text-[10px] text-ink-55 mt-1">ITC at risk due to supplier default</p>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col md:flex-row gap-4 items-center justify-between">
-        <div className="flex flex-col md:flex-row gap-4 w-full md:w-auto">
-          <div className="flex flex-col gap-1 w-full md:w-64">
-            <span className="label-caps">Search Supplier</span>
-            <input type="text" placeholder="Search by name or GSTIN..." value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="bg-paper border border-ink border-opacity-35 px-3 py-1 text-xs text-ink focus:outline-none focus:border-brass placeholder-ink placeholder-opacity-40"/>
-          </div>
-          <div className="flex flex-col gap-1 w-full md:w-48">
-            <span className="label-caps">Compliance Filter</span>
-            <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}
-              className="bg-paper border border-ink border-opacity-35 px-3 py-1 text-xs text-ink focus:outline-none focus:border-brass">
-              <option value="">All Tiers</option>
-              <option value="EXCELLENT">Excellent (&gt;95%)</option>
-              <option value="ATTENTION">Needs Attention (80%-95%)</option>
-              <option value="INTERVENTION">Intervention Required (&lt;80%)</option>
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Vendor Registry Table */}
-      <div className="bg-paper border border-ink border-opacity-15 overflow-x-auto">
-        <table className="w-full text-left font-sans text-xs">
-          <thead>
-            <tr className="tbl-header font-semibold">
-              <th className="p-3">Supplier Name</th>
-              <th className="p-3">GSTIN</th>
-              <th className="p-3 text-right">Invoices</th>
-              <th className="p-3 text-right">Clean Matches</th>
-              <th className="p-3 text-right">Missing in 2B</th>
-              <th className="p-3 text-right">ITC At Risk</th>
-              <th className="p-3 text-right">Match Rate</th>
-              <th className="p-3 text-right">Compliance Rating</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-ink divide-opacity-10 font-mono text-[11px] tabular-nums">
-            {filtered.length === 0 ? (
-              <tr>
-                <td colSpan="8" className="p-8 text-center text-ink-50 font-sans italic">
-                  No suppliers found matching the criteria.
-                </td>
-              </tr>
-            ) : (
-              (Array.isArray(filtered) ? filtered : []).map((v) => (
-                <tr key={v.vendor_gstin} className="row-hover" style={{ color: '#1B1811' }}>
-                  <td className="p-3 font-semibold font-sans text-ink truncate max-w-[150px]">{safeStr(v.vendor_name)}</td>
-                  <td className="p-3">{safeStr(v.vendor_gstin)}</td>
-                  <td className="p-3 text-right">{Number(v.total_invoices || 0).toLocaleString('en-IN')}</td>
-                  <td className="p-3 text-right text-brass font-semibold">{Number(v.clean_matches || 0).toLocaleString('en-IN')}</td>
-                  <td className="p-3 text-right text-vermillion">{Number(v.missing_in_2b || 0).toLocaleString('en-IN')}</td>
-                  <td className="p-3 text-right font-bold text-vermillion">
-                    ₹{safeFloat(v.total_itc_at_risk).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                  </td>
-                  <td className="p-3 text-right font-bold text-ink">{safeFloat(v.complianceRate).toFixed(1)}%</td>
-                  <td className="p-3 text-right font-sans">
-                    <span className={`inline-block px-1.5 py-0.5 border text-[10px] font-bold ${
-                      v.tier === 'EXCELLENT'
-                        ? 'border-brass text-brass bg-brass-5'
-                        : v.tier === 'ATTENTION'
-                          ? 'border-ink border-opacity-35 text-ink-65 bg-ink-5'
-                          : 'border-vermillion text-vermillion bg-vermillion-5'
-                    }`}>
-                      {v.tier === 'EXCELLENT' ? 'EXCELLENT' : v.tier === 'ATTENTION' ? 'NEEDS ATTENTION' : 'INTERVENTION REQUIRED'}
-                    </span>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+  return <div className="ws-page ws-vendors">
+    <WorkspaceHeader title="Vendor Compliance Registry" description="Review supplier reconciliation, match rates and aggregate input tax credit exposure." />
+    {!result.loading && !result.error && <dl className="ws-mini-strip" aria-label="Supplier summary">
+      <div><dt>Suppliers in source</dt><dd>{formatCount(records.length)}</dd></div>
+      <div><dt>Intervention required</dt><dd>{formatCount(records.filter(vendor => vendor.tier === 'INTERVENTION').length)}</dd></div>
+      <div><dt>Aggregate ITC at risk</dt><dd>{formatINR(records.reduce((sum, vendor) => sum + safeFloat(vendor.total_itc_at_risk), 0))}</dd></div>
+    </dl>}
+    <div className="ws-toolbar">
+      <label className="ws-search"><span className="ws-label">Search supplier</span>
+        <input className="ws-field" type="search" placeholder="Search by name or GSTIN..." value={search} onChange={event => setSearch(event.target.value)} />
+      </label>
+      <label><span className="ws-label">Compliance filter</span>
+        <select className="ws-field" value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="">All tiers</option>
+          <option value="EXCELLENT">Excellent (95% and above)</option>
+          <option value="ATTENTION">Needs attention (80% to below 95%)</option>
+          <option value="INTERVENTION">Intervention required (below 80%)</option>
+        </select>
+      </label>
+      <div className="ws-context"><span className="ws-label">Data source</span><span className="ws-source-value">{sourceLabel}</span></div>
     </div>
-  );
+    <section className="ws-panel">
+      <header className="ws-panel-heading">
+        <div><h2>Supplier exposures</h2><p className="ws-text">Open a supplier’s invoices in the ledger.</p></div>
+        <span className="ws-text ws-mono">{result.loading ? 'Loading suppliers…' : result.error ? 'Unavailable' : formatCount(visible.length) + ' suppliers shown'}</span>
+      </header>
+      {result.error ? <p role="alert" className="ws-state">Could not load vendor data: {result.error}</p>
+        : result.loading ? <SkeletonTable rows={7} cols={8} />
+        : <div className="ws-table-wrap" tabIndex={0} role="region" aria-label="Supplier exposures table">
+          <table className="ws-table ws-vendor-table">
+            <thead><tr>
+              <th scope="col">Supplier name</th><th scope="col">GSTIN</th>
+              {['Invoices', 'Clean matches', 'Missing in 2B', 'ITC at risk', 'Match rate'].map(label => <th key={label} scope="col" className="ws-number">{label}</th>)}
+              <th scope="col">Compliance rating</th>
+            </tr></thead>
+            <tbody>{!visible.length ? <tr><td colSpan={8} className="ws-state">No suppliers found matching the criteria.</td></tr> : visible.map(vendor => (
+              <tr key={vendor.vendor_gstin}>
+                <th scope="row">{/^[0-9A-Z]{15}$/.test(vendor.vendor_gstin || '') ? <a href={pageHash('ledger', vendor.vendor_gstin)} className="ws-link">
+                  {safeStr(vendor.vendor_name) || 'Supplier name unavailable'} <ArrowRight size={13} aria-hidden="true" />
+                </a> : safeStr(vendor.vendor_name) || 'Supplier name unavailable'}</th>
+                <td className="ws-table-id">{safeStr(vendor.vendor_gstin)}</td>
+                <td className="ws-number">{formatCount(Number(vendor.total_invoices || 0))}</td>
+                <td className="ws-number">{formatCount(Number(vendor.clean_matches || 0))}</td>
+                <td className="ws-number">{formatCount(Number(vendor.missing_in_2b || 0))}</td>
+                <td className={'ws-number ' + (safeFloat(vendor.total_itc_at_risk) > 0 ? 'ws-risk-money' : '')}>{formatINR(vendor.total_itc_at_risk)}</td>
+                <td className="ws-number">{safeFloat(vendor.match_rate).toFixed(1)}%</td>
+                <td><span className="ws-status" data-tone={tiers[vendor.tier].tone}>{tiers[vendor.tier].label}</span></td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>}
+    </section>
+  </div>;
 }

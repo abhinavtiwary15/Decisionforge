@@ -1,392 +1,278 @@
-import React, { useState, useEffect } from 'react';
-import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
-import { api, safeStr, safeFloat, safeInt } from '../api';
+import { useState } from 'react';
+import { ArrowRight, ChevronDown } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { api, safeFloat, safeInt, safeStr } from '../api';
 import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
-import { SkeletonPage } from '../components/Skeleton';
+import { SkeletonCard } from '../components/Skeleton';
+import { filingMonth, formatCount, formatINR, isFilingMonth, WorkspaceHeader } from '../components/FinancialView';
 import { pageHash } from '../routes.mjs';
 
-function QualityInvoice({ flag }) {
-  const { session } = useAppData();
+const categories = [
+  ['Missing in GSTR-2B', 'missing_in_2b_count', 'var(--color-muted-red)'],
+  ['Amount mismatch', 'amount_mismatch_count', 'var(--ws-warning)'],
+  ['Timing difference', 'timing_difference_count', 'var(--color-series)'],
+  ['Duplicate claim', 'duplicate_claim_count', 'var(--ws-info)'],
+  ['Missing in register', 'missing_in_register_count', 'var(--df-chart-unrated)'],
+];
+const trendColors = { matches: 'var(--color-series)', mismatches: 'var(--ws-critical)' };
+
+function TrendTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  return <div className="ws-chart-tip">
+    <strong>{filingMonth(row.period)}</strong>
+    <div>Clean matches · {formatCount(row.matches)}</div>
+    <div>Mismatches · {formatCount(row.mismatches)}</div>
+    <div>ITC at risk · {formatINR(row.exposure)}</div>
+  </div>;
+}
+
+function TrendPanel({ trend }) {
+  const rows = trend.data || [];
+  const dated = rows.filter(row => isFilingMonth(row.filing_period)).map(row => ({
+    period: safeStr(row.filing_period),
+    matches: Math.max(0, safeInt(row.total_invoices) - safeInt(row.mismatch_count)),
+    mismatches: safeInt(row.mismatch_count),
+    exposure: row.total_itc_at_risk,
+  })).sort((a, b) => a.period.localeCompare(b.period));
+  const undated = rows.filter(row => !isFilingMonth(row.filing_period));
+  return <section className="ws-panel" aria-labelledby="overview-trend">
+    <header className="ws-panel-heading">
+      <div><h2 id="overview-trend">Reconciliation trends</h2><p className="ws-text">Invoice counts by GSTR-2B filing month</p></div>
+      <div className="ws-chart-key">
+        <span><i aria-hidden="true" style={{ '--swatch': trendColors.matches }} />Clean matches</span>
+        <span><i aria-hidden="true" style={{ '--swatch': trendColors.mismatches }} />Mismatches</span>
+      </div>
+    </header>
+    {trend.loading ? <p className="ws-state" role="status">Loading trend data…</p>
+      : trend.error ? <p className="ws-state" role="alert">Trend data unavailable.</p>
+      : !dated.length ? <p className="ws-state">No dated filing periods for this scope.</p>
+      : <div className="ws-panel-body">
+        <div className="ws-chart">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={dated} barGap={3} barCategoryGap="26%" margin={{ top: 9, right: 6, left: 0, bottom: 0 }}>
+              <CartesianGrid horizontal vertical={false} stroke="var(--ws-rule)" />
+              <XAxis dataKey="period" tickFormatter={filingMonth} tickLine={false} axisLine={false} tickMargin={9} minTickGap={16} tick={{ fill: 'var(--ws-muted)', fontSize: 10 }} />
+              <YAxis allowDecimals={false} width={32} tickLine={false} axisLine={false} tick={{ fill: 'var(--ws-muted)', fontSize: 10 }} />
+              <Tooltip content={<TrendTooltip />} cursor={{ fill: 'var(--df-chart-cursor)' }} />
+              <Bar dataKey="matches" fill={trendColors.matches} isAnimationActive={false} />
+              <Bar dataKey="mismatches" fill={trendColors.mismatches} isAnimationActive={false} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+        <details className="ws-chart-data">
+          <summary>Filing-month values</summary>
+          <div className="ws-table-wrap" tabIndex={0} role="region" aria-label="Filing-month values">
+            <table className="ws-table">
+              <thead><tr><th scope="col">Period</th><th scope="col" className="ws-number">Clean</th><th scope="col" className="ws-number">Mismatch</th><th scope="col" className="ws-number">ITC at risk</th></tr></thead>
+              <tbody>{dated.map(row => <tr key={row.period}><th scope="row">{filingMonth(row.period)}</th><td className="ws-number">{formatCount(row.matches)}</td><td className="ws-number">{formatCount(row.mismatches)}</td><td className="ws-number">{formatINR(row.exposure)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </details>
+      </div>}
+    {undated.map((row, index) => <div className="ws-unfiled" key={safeStr(row.filing_period) + index}>
+      <strong>{safeStr(row.filing_period) || 'Filing period unavailable'}</strong>
+      <span className="ws-text">{formatCount(safeInt(row.mismatch_count))} mismatches · <span className="ws-mono">{formatINR(row.total_itc_at_risk)}</span> at risk</span>
+    </div>)}
+  </section>;
+}
+
+function QualityInvoice({ flag, canOpen }) {
   const label = safeStr(flag.invoice_number) || 'Statement';
-  return session?.imports_enabled && flag.flag_type === 'UNKNOWN_AMOUNT' && /^[a-f0-9]{64}$/.test(flag.reconciliation_id || '')
-    ? <a className="underline" href={pageHash('invoice', flag.reconciliation_id)}>{label}</a>
+  return canOpen && flag.flag_type === 'UNKNOWN_AMOUNT' && /^[a-f0-9]{64}$/.test(flag.reconciliation_id || '')
+    ? <a className="ws-link" href={pageHash('invoice', flag.reconciliation_id)}>{label}</a>
     : label;
 }
 
-export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }) {
-  const contextData = useAppData();
-
-  const clients = contextData.clients || [];
-  const preferredSource = contextData.bigqueryAvailable ? undefined : 'local';
-  const [dqExpanded, setDqExpanded] = useState(false);
-  const [selectedClient, setSelectedClient] = useState('');
-  const critical = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getReconciliation({
-    client_gstin: selectedClient, risk_label: 'CRITICAL', limit: 5, source: preferredSource,
-  }, signal));
-  const quality = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getDataQuality(selectedClient, signal, preferredSource));
-  const trend = useScopedData(JSON.stringify([selectedClient, preferredSource]), signal => api.getAnalyticsTrend(selectedClient, signal, preferredSource));
-  const trendLoading = trend.loading;
-  const trendError = trend.error;
-  const recentMismatches = critical.data?.data || [];
-  const dataQualityFlags = quality.data || [];
-  const loading = !contextData.prefetchDone;
-  const errors = [critical.error, quality.error].filter(Boolean);
-  const trendData = (trend.data || []).map(row => {
-    const total = safeInt(row.total_invoices);
-    const mismatches = safeInt(row.mismatch_count);
-    return {
-      month: safeStr(row.filing_period, 'Other'),
-      matches: Math.max(0, total - mismatches),
-      mismatches,
-      total,
-      itcAtRisk: safeFloat(row.total_itc_at_risk),
-    };
-  });
-
-  // Filtered views based on selectedClient
-  const displayedClients = selectedClient
-    ? clients.filter(c => c.client_gstin === selectedClient)
-    : clients;
-
-  const displayedFlags = selectedClient
-    ? dataQualityFlags.filter(f => f.client_gstin === selectedClient)
-    : dataQualityFlags;
-
-  // Aggregate stats
-  const totalITCRisk     = displayedClients.reduce((acc, c) => acc + safeFloat(c.total_itc_at_risk), 0);
-  const cleanMatches = displayedClients.reduce((acc, client) => acc + safeInt(client.clean_match_count), 0);
-  const mismatchCount = displayedClients.reduce((acc, client) =>
-    acc + safeInt(client.missing_in_2b_count) + safeInt(client.amount_mismatch_count) + safeInt(client.duplicate_claim_count)
-      + safeInt(client.timing_difference_count) + safeInt(client.missing_in_register_count), 0);
-  const adjustmentCount = displayedClients.reduce((sum, row) => sum + safeInt(row.credit_adjustment_count), 0);
-  const prAdjustment = displayedClients.reduce((sum, row) => sum + safeFloat(row.pr_adjustment_itc), 0);
-  const bAdjustment = displayedClients.reduce((sum, row) => sum + safeFloat(row.b_adjustment_itc), 0);
-  const classifiedCount = cleanMatches + mismatchCount;
-  const cleanMatchRate = classifiedCount ? `${(100 * cleanMatches / classifiedCount).toFixed(1)}%` : 'No data';
-
-
-  if (loading) {
-    return <SkeletonPage title="GST Reconciliation Console" />;
-  }
-
-  if (contextData?.sourceError) return <div className="space-y-4">
-    <h1 className="page-title">GST Reconciliation Console</h1>
-    {quality.coverage === 'local_only' && <section aria-label="Local import data quality">
-      <h2 className="section-header">Local import data quality</h2>
-      <p>BigQuery data quality is unavailable.</p>
-      <ul>{dataQualityFlags.map(flag => <li key={flag.reconciliation_id}>
-        {flag.client_gstin} · <QualityInvoice flag={flag} /> · {flag.flag_type} · {flag.validation_error}
-      </li>)}</ul>
-    </section>}
-  </div>;
-
-  const flagsUnavailable = quality.loading || Boolean(quality.error);
-
-  return (
-    <div className="space-y-6 font-sans">
-      {/* Non-fatal API error banner */}
-      {errors.length > 0 && (
-        <div className="bg-paper border border-vermillion border-opacity-40 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div>
-            <p className="text-xs font-sans font-semibold text-vermillion mb-1">Some data could not be loaded.</p>
-            {errors.map((e, i) => (
-              <p key={i} className="text-[11px] font-mono text-vermillion">{e}</p>
-            ))}
-          </div>
-          <button type="button" onClick={() => window.location.reload()} className="bg-brass text-ink px-3 py-1 text-xs font-semibold self-start sm:self-auto hover:bg-brass-hover">
-            Retry Connection
-          </button>
-        </div>
-      )}
-
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-end border-b border-ink border-opacity-10 pb-4 gap-3">
-        <div>
-          <h1 className="page-title">GST Reconciliation Console</h1>
-          <p className="body-secondary mt-1">
-            Real-time reconciliation of Purchase Register against GSTR-2B filings.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <label htmlFor="dashboard-client" className="text-[11px] font-sans text-ink-60 uppercase font-bold">Client:</label>
-            <select
-              id="dashboard-client"
-              value={selectedClient}
-              onChange={(e) => setSelectedClient(e.target.value)}
-              className="bg-paper border border-ink border-opacity-30 text-ink text-xs px-2 py-1.5 font-mono focus:outline-none"
-            >
-              <option value="">All Clients ({clients.length})</option>
-              {clients.map(c => (
-                <option key={c.client_gstin} value={c.client_gstin}>
-                  {c.client_name ? `${c.client_name} (${c.client_gstin})` : c.client_gstin}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            onClick={() => setCurrentPage('mismatch')}
-            className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass"
-          >RUN AUDIT ENGINE</button>
-          <button
-            onClick={() => setCurrentPage('ledger')}
-            className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans text-xs px-4 py-2"
-          >VIEW FLAT LEDGER</button>
-        </div>
+function QualityPanel({ quality, flags, canOpen, local }) {
+  const [expanded, setExpanded] = useState(false);
+  return <section className="ws-panel" aria-labelledby="overview-quality">
+    <header className="ws-panel-heading">
+      <div>
+        <h2 id="overview-quality">{quality.coverage === 'local_only' ? 'Local import data quality' : 'Data quality flags'}</h2>
+        <p className="ws-text">{quality.loading ? 'Checking data quality…' : quality.error ? 'Data quality flags could not be loaded.' : formatCount(flags.length) + ' flags in this scope.'}
+          {local ? ' Imported records.' : quality.coverage === 'local_only' ? ' BigQuery data quality is unavailable.' : ''}</p>
       </div>
-
-      {/* Stats Strip */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="bg-paper p-4 border border-ink border-opacity-15">
-          <p className="label-caps">Total ITC at Risk</p>
-          <p className="font-mono text-xl font-bold text-brass mt-1 tabular-nums">
-            ₹{totalITCRisk.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-          </p>
-          <p className="text-[10px] text-ink-55 mt-1">Across {displayedClients.length} active client profile{displayedClients.length !== 1 ? 's' : ''}</p>
-        </div>
-        <div className="bg-paper p-4 border border-ink border-opacity-15">
-          <p className="label-caps">Clean Match Rate</p>
-          <p className="font-mono text-xl font-bold text-brass mt-1 tabular-nums">{cleanMatchRate}</p>
-          <p className="text-[10px] text-ink-55 mt-1">Clean matches as a share of classified rows</p>
-        </div>
-        <div className="bg-paper p-4 border border-ink border-opacity-15">
-          <p className="label-caps">Identified Mismatches</p>
-          <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">
-            {mismatchCount.toLocaleString('en-IN')}
-          </p>
-          <p className="text-[10px] text-ink-55 mt-1">All five mismatch types in the selected scope</p>
-        </div>
-        <div className="bg-paper p-4 border border-ink border-opacity-15 border-l-2 border-l-vermillion">
-          <p className="label-caps text-vermillion!">Needs Attention</p>
-          <p className="font-mono text-xl font-bold text-vermillion mt-1 tabular-nums">{flagsUnavailable ? 'Unavailable' : `${displayedFlags.length} flags`}</p>
-          <p className="text-[10px] text-ink-55 mt-1">{!contextData.bigqueryAvailable ? 'Flags from local workspace imports' : (quality.coverage === 'local_only' ? 'Local imports only. BigQuery unavailable.' : 'Flags in the selected scope')}</p>
-        </div>
-      </div>
-
-      {adjustmentCount > 0 && (
-        <section className="border border-ink/15 bg-paper p-4">
-          <h2 className="section-header">Credits and adjustments</h2>
-          <p className="text-sm">{adjustmentCount} entries excluded from risk totals.</p>
-          <p className="text-sm">
-            Purchase Register ITC · ₹{prAdjustment.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-            {' · '}GSTR-2B ITC · ₹{bAdjustment.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-          </p>
-        </section>
-      )}
-
-      {/* Needs Attention Panel */}
-      <div className="bg-paper border border-vermillion border-opacity-30 min-w-0">
-        <div className="p-4 flex flex-wrap justify-between items-center gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="material-symbols-outlined text-vermillion shrink-0">report_problem</span>
-            <div className="min-w-0">
-              <h2 className="section-header">Data Quality Flags: Action Required</h2>
-              <p className="text-[11px] text-ink-60 font-sans">
-                {flagsUnavailable ? 'Data quality flags could not be loaded.' : `${displayedFlags.length} data quality flags in the selected scope.`}
-                {quality.coverage === 'local_only' && contextData.bigqueryAvailable && ' Local imports only. BigQuery data quality is unavailable.'}
-              </p>
-            </div>
-          </div>
-          <button type="button" aria-expanded={dqExpanded}
-            className="flex items-center gap-2 px-2 py-1 hover:bg-ink-5 shrink-0" onClick={() => setDqExpanded(value => !value)}>
-            <span className="font-mono text-xs text-vermillion font-bold uppercase">
-              {dqExpanded ? 'Collapse' : 'Expand List'}
-            </span>
-            <span
-              className="material-symbols-outlined text-vermillion text-sm transition-transform duration-200"
-              style={{ transform: dqExpanded ? 'rotate(180deg)' : 'rotate(0deg)' }}
-            >keyboard_arrow_down</span>
-          </button>
-        </div>
-
-        {dqExpanded && (
-          <div className="border-t border-ink border-opacity-10 overflow-x-auto">
-            {flagsUnavailable ? (
-              <p role="alert" className="p-4 text-xs text-vermillion">Data quality unavailable.</p>
-            ) : displayedFlags.length === 0 ? (
-              <p className="p-4 text-xs text-ink-55 italic font-sans">No data quality flags found.</p>
-            ) : (
-              <table className="w-full text-left font-sans text-xs">
-                <thead>
-                  <tr className="tbl-header font-semibold">
-                    <th className="p-3">Invoice No.</th>
-                    <th className="p-3">Client GSTIN</th>
-                    <th className="p-3">Vendor GSTIN</th>
-                    <th className="p-3">Date</th>
-                    <th className="p-3">Source</th>
-                    <th className="p-3">Flag</th>
-                    <th className="p-3">Validation Defect</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-ink divide-opacity-10 font-mono text-[11px] tabular-nums">
-                  {(Array.isArray(displayedFlags) ? displayedFlags : []).map((flag) => (
-                    <tr key={flag.reconciliation_id || flag.invoice_id} className="row-hover" style={{ color: '#1B1811' }}>
-                      <td className="p-3 font-semibold"><QualityInvoice flag={flag} /></td>
-                      <td className="p-3">{safeStr(flag.client_gstin) || 'N/A'}</td>
-                      <td className="p-3 text-vermillion font-bold">{safeStr(flag.vendor_gstin)}</td>
-                      <td className="p-3">{safeStr(flag.invoice_date)}</td>
-                      <td className="p-3 uppercase font-sans text-[10px]">{safeStr(flag.source).replace('_', ' ')}</td>
-                      <td className="p-3">{safeStr(flag.flag_type)}</td>
-                      <td className="p-3 text-vermillion font-sans font-medium">{safeStr(flag.validation_error)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Charts row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Mismatch Trends chart */}
-        <div className="lg:col-span-2 bg-paper p-4 border border-ink border-opacity-15 flex flex-col">
-          <div className="flex justify-between items-center mb-4">
-            <div>
-              <h2 className="section-header">Mismatch Trends</h2>
-              <p className="body-secondary mt-1">
-                {selectedClient ? `Timeline for client ${selectedClient}` : 'Timeline across all clients'}
-              </p>
-            </div>
-            <div className="flex gap-4 text-xs font-sans text-ink-75">
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-brass"></span>Matches</span>
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 bg-vermillion"></span>Mismatches</span>
-            </div>
-          </div>
-          <div className="h-64 w-full">
-            {trendLoading ? (
-              <div className="h-full flex items-center justify-center text-xs font-mono text-ink-50 animate-pulse">
-                Loading trend data…
-              </div>
-            ) : trendError ? (
-              <p role="alert">Trend data unavailable.</p>
-            ) : trendData.length === 0 ? (
-              <p>No trend data for the selected scope.</p>
-            ) : (
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={trendData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="colorMatches" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%"  stopColor="#A9781E" stopOpacity={0.2}/>
-                    <stop offset="95%" stopColor="#A9781E" stopOpacity={0}/>
-                  </linearGradient>
-                  <linearGradient id="colorMismatches" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%"  stopColor="#A63A2E" stopOpacity={0.2}/>
-                    <stop offset="95%" stopColor="#A63A2E" stopOpacity={0}/>
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(27,24,17,0.08)" />
-                <XAxis dataKey="month" stroke="#1B1811" style={{ fontSize: '10px', fontFamily: 'IBM Plex Mono' }} tickLine={false}/>
-                <YAxis stroke="#1B1811" style={{ fontSize: '10px', fontFamily: 'IBM Plex Mono' }} tickLine={false} axisLine={false}/>
-                <Tooltip contentStyle={{ backgroundColor: '#F3EEE2', borderColor: '#1B1811', borderRadius: '0px', fontSize: '11px', fontFamily: 'IBM Plex Sans' }}/>
-                <Area type="monotone" dataKey="matches"    stroke="#A9781E" strokeWidth={1.5} fillOpacity={1} fill="url(#colorMatches)"/>
-                <Area type="monotone" dataKey="mismatches" stroke="#A63A2E" strokeWidth={1.5} fillOpacity={1} fill="url(#colorMismatches)"/>
-              </AreaChart>
-            </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        {/* Recent Criticals */}
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col justify-between">
-          <div>
-            <div className="flex justify-between items-center mb-4">
-              <div>
-                <h2 className="section-header">Recent Criticals</h2>
-                <p className="body-secondary mt-1">Highest value ITC exposures</p>
-              </div>
-              <span className="bg-vermillion-15 text-vermillion px-2 py-0.5 font-sans font-bold text-[9px] uppercase tracking-wider">
-                Action Required
-              </span>
-            </div>
-
-             {critical.loading ? <p role="status">Loading critical mismatches…</p> :
-              critical.error ? <p role="alert" className="text-vermillion">Critical mismatches unavailable.</p> :
-              recentMismatches.length === 0 ? (
-              <p className="text-xs text-ink-50 italic">No critical mismatches found.</p>
-            ) : (
-              <div className="space-y-3">
-                {(Array.isArray(recentMismatches) ? recentMismatches : []).slice(0, 4).map((item) => (
-                  <div
-                    key={item.reconciliation_id}
-                    onClick={() => {
-                      setSelectedInvoice({ reconciliation_id: item.reconciliation_id });
-                      setCurrentPage('invoice');
-                    }}
-                    className="border-b border-ink border-opacity-10 pb-2 cursor-pointer card-hover p-1 transition-colors"
-                  >
-                    <div className="flex justify-between items-start">
-                      <span className="font-mono text-xs font-semibold text-ink">{safeStr(item.invoice_number)}</span>
-                      <span className="font-mono text-xs font-bold text-vermillion tabular-nums">
-                        ₹{safeFloat(item.itc_at_risk).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                      </span>
-                    </div>
-                    <div className="flex justify-between items-center mt-1 text-[10px] text-ink-65">
-                      <span className="truncate max-w-[150px] font-sans">{safeStr(item.vendor_name)}</span>
-                      <span className="font-mono">{safeStr(item.pr_invoice_date) || safeStr(item.invoice_date)}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <button
-            onClick={() => setCurrentPage('mismatch')}
-            className="w-full mt-4 border border-ink border-opacity-50 text-ink btn-outline-hover py-2 font-sans text-xs font-semibold transition-colors"
-          >VIEW MISMATCH QUEUE</button>
-        </div>
-      </div>
-
-      {/* Client Exposure Table */}
-      <div className="bg-paper p-4 border border-ink border-opacity-15">
-        <h2 className="section-header mb-4">Client Exposure Directory</h2>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left font-sans text-xs">
-            <thead>
-              <tr className="tbl-header font-semibold">
-                <th className="p-3">Client GSTIN</th>
-                <th className="p-3 text-right">Total Invoices</th>
-                <th className="p-3 text-right">Matches</th>
-                <th className="p-3 text-right">Timing Diff.</th>
-                <th className="p-3 text-right">Missing in 2B</th>
-                <th className="p-3 text-right">Amt Mismatch</th>
-                <th className="p-3 text-right">Duplicates</th>
-                <th className="p-3 text-right">ITC At Risk</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-ink divide-opacity-10 font-mono text-[11px] tabular-nums">
-              {(!Array.isArray(displayedClients) || displayedClients.length === 0) ? (
-                <tr><td colSpan="8" className="p-6 text-center text-ink-50 italic font-sans">No client data available for selected filter.</td></tr>
-              ) : (
-                (Array.isArray(displayedClients) ? displayedClients : [])
-                  .filter(c => c && c.client_gstin !== null && c.client_gstin !== undefined)
-                  .map((client) => {
-                    const total = safeInt(client.total_invoice_count);
-                    const clean = safeInt(client.clean_match_count);
-                    const cRate = total > 0 ? (clean / total) * 100 : 0;
-                    return (
-                      <tr key={safeStr(client.client_gstin)} className="row-hover" style={{ color: '#1B1811' }}>
-                        <td className="p-3 font-semibold">{safeStr(client.client_gstin)}</td>
-                        <td className="p-3 text-right">{total.toLocaleString('en-IN')}</td>
-                        <td className="p-3 text-right text-brass font-semibold">
-                          {clean.toLocaleString('en-IN')} ({cRate.toFixed(0)}%)
-                        </td>
-                        <td className="p-3 text-right">{safeInt(client.timing_difference_count).toLocaleString('en-IN')}</td>
-                        <td className="p-3 text-right text-vermillion font-medium">{safeInt(client.missing_in_2b_count).toLocaleString('en-IN')}</td>
-                        <td className="p-3 text-right text-vermillion">{safeInt(client.amount_mismatch_count).toLocaleString('en-IN')}</td>
-                        <td className="p-3 text-right text-vermillion">{safeInt(client.duplicate_claim_count).toLocaleString('en-IN')}</td>
-                        <td className="p-3 text-right font-bold text-brass">
-                          ₹{safeFloat(client.total_itc_at_risk).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                        </td>
-                      </tr>
-                    );
-                  })
-              )}
-            </tbody>
+      <button type="button" className="df-button df-button-secondary" aria-expanded={expanded} aria-controls="overview-quality-list"
+        onClick={() => setExpanded(value => !value)}>{expanded ? 'Collapse' : 'Expand List'} <ChevronDown size={14} aria-hidden="true" /></button>
+    </header>
+    <div id="overview-quality-list" hidden={!expanded}>
+      {quality.loading ? <p role="status" className="ws-state">Loading data quality…</p>
+        : quality.error ? <p role="alert" className="ws-state">Data quality unavailable.</p>
+        : !flags.length ? <p className="ws-state">No data quality flags found.</p>
+        : <div className="ws-table-wrap" role="region" aria-label="Data quality flags" tabIndex={0}>
+          <table className="ws-table">
+            <thead><tr>{['Invoice no.', 'Client GSTIN', 'Vendor GSTIN', 'Date', 'Source', 'Flag', 'Validation defect'].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+            <tbody>{flags.map(flag => <tr key={flag.reconciliation_id || flag.invoice_id}>
+              <th scope="row"><QualityInvoice flag={flag} canOpen={canOpen} /></th>
+              <td className="ws-mono">{safeStr(flag.client_gstin) || 'N/A'}</td><td className="ws-mono">{safeStr(flag.vendor_gstin)}</td>
+              <td className="ws-mono">{safeStr(flag.invoice_date)}</td><td>{safeStr(flag.source).replaceAll('_', ' ')}</td>
+              <td>{safeStr(flag.flag_type)}</td><td>{safeStr(flag.validation_error)}</td>
+            </tr>)}</tbody>
           </table>
+        </div>}
+    </div>
+  </section>;
+}
+
+function ExposureDirectory({ clients, onClient }) {
+  return <section className="ws-panel" aria-labelledby="overview-directory">
+    <header className="ws-panel-heading"><div><h2 id="overview-directory">Client Exposure Directory</h2><p className="ws-text">Select a GSTIN to review its reconciliation scope.</p></div></header>
+    <div className="ws-table-wrap" role="region" aria-label="Client exposure directory" tabIndex={0}>
+      <table className="ws-table ws-exposure-table">
+        <thead><tr>
+          <th scope="col">Client GSTIN</th>
+          {['Invoices', 'Clean matches', 'Timing diff.', 'Missing in 2B', 'Amt mismatch', 'Duplicates', 'ITC at risk'].map(label =>
+            <th key={label} scope="col" className="ws-number">{label}</th>)}
+        </tr></thead>
+        <tbody>{!clients.length ? <tr><td colSpan={8} className="ws-state">No client data available for this scope.</td></tr> :
+          clients.filter(client => client.client_gstin).map(client => {
+            const clean = safeInt(client.clean_match_count);
+            const total = safeInt(client.total_invoice_count);
+            return <tr key={client.client_gstin}>
+              <th scope="row"><button type="button" className="ws-table-action ws-mono" onClick={() => onClient(client.client_gstin)}>{client.client_gstin}</button>
+                {client.client_name && <small className="ws-table-secondary">{client.client_name}</small>}</th>
+              <td className="ws-number">{formatCount(total)}</td>
+              <td className="ws-number">{formatCount(clean)}{total > 0 && ' (' + (100 * clean / total).toFixed(0) + '%)'}</td>
+              <td className="ws-number">{formatCount(safeInt(client.timing_difference_count))}</td>
+              <td className="ws-number">{formatCount(safeInt(client.missing_in_2b_count))}</td>
+              <td className="ws-number">{formatCount(safeInt(client.amount_mismatch_count))}</td>
+              <td className="ws-number">{formatCount(safeInt(client.duplicate_claim_count))}</td>
+              <td className="ws-number">{formatINR(client.total_itc_at_risk)}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>
+  </section>;
+}
+
+export default function DashboardOverview({ setCurrentPage, setSelectedInvoice }) {
+  const context = useAppData();
+  const [requestedSource, setRequestedSource] = useState(null);
+  const [selectedClient, setSelectedClient] = useState('');
+  const canSelect = context.session.imports_enabled && context.source !== 'demo';
+  const useAlternate = canSelect && context.bigqueryAvailable && requestedSource === 'local';
+  const apiSource = useAlternate || !context.bigqueryAvailable ? 'local' : undefined;
+  const sourceValue = context.source === 'demo' || context.session.demo_mode ? 'Synthetic fixtures'
+    : apiSource === 'local' ? 'Imported locally' : 'BigQuery (cloud)';
+  const alternate = useScopedData(useAlternate, signal => useAlternate ? api.getClients(signal, 'local') : Promise.resolve({ data: null }));
+  const clients = useAlternate ? alternate.data || [] : context.clients || [];
+  const clientError = useAlternate ? alternate.error : context.sourceError;
+  const clientsLoading = !context.prefetchDone || (useAlternate && alternate.loading);
+
+  const scope = JSON.stringify([selectedClient, apiSource]);
+  const critical = useScopedData(scope, signal => api.getReconciliation({
+    client_gstin: selectedClient, risk_label: 'CRITICAL', limit: 5, source: apiSource,
+  }, signal));
+  const quality = useScopedData(scope, signal => api.getDataQuality(selectedClient, signal, apiSource));
+  const trend = useScopedData(scope, signal => api.getAnalyticsTrend(selectedClient, signal, apiSource));
+  const displayed = selectedClient ? clients.filter(client => client.client_gstin === selectedClient) : clients;
+  const flags = (quality.data || []).filter(flag => !selectedClient || flag.client_gstin === selectedClient);
+  const distribution = categories.map(([label, key, color]) => ({ label, color, count: displayed.reduce((sum, client) => sum + safeInt(client[key]), 0) }));
+  const mismatches = distribution.reduce((sum, category) => sum + category.count, 0);
+  const clean = displayed.reduce((sum, client) => sum + safeInt(client.clean_match_count), 0);
+  const exposure = displayed.reduce((sum, client) => sum + safeFloat(client.total_itc_at_risk), 0);
+  const adjustments = displayed.reduce((sum, client) => sum + safeInt(client.credit_adjustment_count), 0);
+  const registerCredits = displayed.reduce((sum, client) => sum + safeFloat(client.pr_adjustment_itc), 0);
+  const statementCredits = displayed.reduce((sum, client) => sum + safeFloat(client.b_adjustment_itc), 0);
+  const recent = critical.data?.data || [];
+  const errors = [...new Set([clientError, critical.error, quality.error].filter(Boolean))];
+  const criticalCount = trend.data?.length && trend.data.every(row => row.critical_count != null)
+    ? trend.data.reduce((sum, row) => sum + safeInt(row.critical_count), 0) : null;
+  const highCount = trend.data?.length && trend.data.every(row => row.high_count != null)
+    ? trend.data.reduce((sum, row) => sum + safeInt(row.high_count), 0) : null;
+
+  return <div className="ws-page ws-dashboard">
+    <WorkspaceHeader title="GST Reconciliation Console" description="Review input tax credit exposure, filing activity and discrepancies across your client scope.">
+      <button type="button" className="df-button df-button-secondary" onClick={() => setCurrentPage('ledger')}>Open ledger</button>
+      <button type="button" className="df-button ws-dark" onClick={() => setCurrentPage('mismatch')}>Review mismatches <ArrowRight size={15} aria-hidden="true" /></button>
+    </WorkspaceHeader>
+
+    <div className="ws-toolbar ws-dashboard-toolbar">
+      <div className="ws-field-group">
+        <label htmlFor="dashboard-client" className="ws-label">Client</label>
+        <select id="dashboard-client" className="ws-field" value={selectedClient} disabled={clientsLoading}
+          onChange={event => setSelectedClient(event.target.value)}>
+          <option value="">All Clients ({clients.length})</option>
+          {clients.map(client => <option key={client.client_gstin} value={client.client_gstin}>
+            {client.client_name ? client.client_name + ' (' + client.client_gstin + ')' : client.client_gstin}
+          </option>)}
+        </select>
+      </div>
+      {canSelect ? <label><span className="ws-label">Dashboard source</span>
+        <select className="ws-field" value={apiSource || 'bigquery'} onChange={event => {
+          setSelectedClient('');
+          setRequestedSource(event.target.value);
+        }}>
+          {context.bigqueryAvailable && <option value="bigquery">BigQuery (cloud)</option>}
+          <option value="local">Imported locally</option>
+        </select>
+      </label> : <div className="ws-context"><span className="ws-label">Data source</span><span className="ws-source-value">{sourceValue}</span></div>}
+      {apiSource === 'local' && !context.bigqueryAvailable && <p className="ws-text ws-context">BigQuery unavailable</p>}
+    </div>
+
+    {errors.length > 0 && <div className="df-notice ws-actions" role="alert" data-tone="error">
+      <div><strong>Some data could not be loaded.</strong> {errors.join(' · ')}</div>
+      <button type="button" className="df-button df-button-secondary" onClick={() => window.location.reload()}>Retry connection</button>
+    </div>}
+    {clientsLoading ? <SkeletonCard height={122} /> : clientError ? <p role="alert" className="ws-panel ws-state">Exposure summary unavailable for this source.</p> :
+      <section className="ws-overview-score" aria-label="Reconciliation summary">
+        <div className="ws-exposure">
+          <h2 className="ws-label">Total ITC at risk</h2>
+          <p className="ws-exposure-value">{displayed.length ? formatINR(exposure) : '—'}</p>
+          <p className="ws-text">Across {formatCount(displayed.length)} active client {displayed.length === 1 ? 'profile' : 'profiles'}</p>
         </div>
+        <dl className="ws-overnumbers">
+          <div><dt>Clean match rate</dt><dd>{clean + mismatches ? (100 * clean / (clean + mismatches)).toFixed(1) + '%' : '—'}</dd><dd className="ws-text">{formatCount(clean)} clean matches</dd></div>
+          <div><dt>Identified mismatches</dt><dd>{formatCount(mismatches)}</dd><dd className="ws-text">Across five categories</dd></div>
+          <div><dt>Data quality flags</dt><dd>{quality.loading || quality.error ? '—' : formatCount(flags.length)}</dd><dd className="ws-text">{quality.error ? 'Unavailable' : 'In the selected scope'}</dd></div>
+        </dl>
+      </section>}
+    {adjustments > 0 && <p className="ws-panel ws-panel-body ws-text">
+      <strong>Credits and adjustments</strong> · {formatCount(adjustments)} entries excluded from risk totals.
+      {' '}Purchase Register <span className="ws-mono">{formatINR(registerCredits)}</span> · GSTR-2B <span className="ws-mono">{formatINR(statementCredits)}</span>
+    </p>}
+
+    <div className="ws-overview-grid">
+      <TrendPanel trend={trend} />
+      <div className="ws-page">
+        <section className="ws-panel" aria-labelledby="overview-critical">
+          <header className="ws-panel-heading"><div><h2 id="overview-critical">Critical discrepancies</h2><p className="ws-text">Highest-priority invoices in this scope</p></div></header>
+          {critical.loading ? <p role="status" className="ws-state">Loading critical mismatches…</p> :
+            critical.error ? <p role="alert" className="ws-state">Critical mismatches unavailable.</p> :
+            !recent.length ? <p className="ws-state">No critical mismatches found.</p> :
+            <ul className="ws-inline-list">{recent.slice(0, 4).map(item => <li key={item.reconciliation_id}>
+              <button type="button" className="ws-invoice-item" onClick={() => {
+                setSelectedInvoice({ reconciliation_id: item.reconciliation_id });
+                setCurrentPage('invoice');
+              }}>
+                <span><strong className="ws-mono">{safeStr(item.invoice_number)}</strong><small>{safeStr(item.vendor_name) || 'Supplier unavailable'} · {safeStr(item.pr_invoice_date) || safeStr(item.invoice_date, 'Date unavailable')}</small></span>
+                <span className="ws-number ws-critical-text">{formatINR(item.itc_at_risk)}</span>
+                <ArrowRight size={15} aria-hidden="true" />
+              </button>
+            </li>)}</ul>}
+          <div className="ws-panel-footer"><button type="button" className="ws-link" onClick={() => setCurrentPage('mismatch')}>View mismatch queue <ArrowRight size={14} aria-hidden="true" /></button></div>
+        </section>
+        <section className="ws-panel" aria-labelledby="overview-distribution">
+          <header className="ws-panel-heading"><div><h2 id="overview-distribution">Mismatch distribution</h2><p className="ws-text">{criticalCount != null && highCount != null
+            ? formatCount(criticalCount) + ' critical · ' + formatCount(highCount) + ' high across the trend scope'
+            : 'Reconciliation categories in this scope'}</p></div></header>
+          <div className="ws-panel-body ws-share-list">
+            {clientsLoading || clientError ? <p className="ws-text">Distribution unavailable.</p> :
+              distribution.map(item => <div key={item.label} className="ws-share-row">
+                <span>{item.label}</span><span className="ws-track" aria-hidden="true"><span style={{ width: (mismatches ? 100 * item.count / mismatches : 0) + '%', '--swatch': item.color }} /></span>
+                <span className="ws-number">{formatCount(item.count)}</span>
+              </div>)}
+          </div>
+        </section>
       </div>
     </div>
-  );
+    <QualityPanel quality={quality} flags={flags} canOpen={context.session.imports_enabled} local={apiSource === 'local'} />
+    <ExposureDirectory clients={displayed} onClient={client => {
+      setSelectedClient(client);
+      document.getElementById('dashboard-client')?.focus();
+    }} />
+  </div>;
 }

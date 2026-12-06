@@ -38,7 +38,7 @@ async function main() {
         console.log('Captured invoice');
       }
     }
-    await page.click('nav button[title="Settings"]');
+    await page.click('button[aria-label="Settings"]');
     await page.waitForSelector('dialog[open]');
     await page.screenshot({ path: path.join(directory, 'settings.png') });
     console.log('Captured settings');

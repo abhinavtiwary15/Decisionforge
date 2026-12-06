@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { api, safeStr, safeFloat } from '../api';
 import { useAppData } from '../AppDataContext';
 import InvoiceCase from './InvoiceCase';
+import { ArrowDown, ArrowLeft, Copy, Printer } from 'lucide-react';
+import { filingMonth, formatINR, reconciliationLabel, RiskLabel, WorkspaceHeader } from '../components/FinancialView';
 
 export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaultDraftType, onDraftTypeConsumed, sandbox }) {
   const { source } = useAppData();
@@ -17,6 +19,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
   const [draftProvenance, setDraftProvenance] = useState(null);
   const draftRequest = useRef(null);
   const copyTimer = useRef(null);
+  const draftScrollTimer = useRef(null);
   const [copyError, setCopyError] = useState('');
   const [draftLoading, setDraftLoading] = useState(false);
   const [draftError, setDraftError] = useState(null);
@@ -92,8 +95,14 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
   const handleQuickDraft = (type) => {
     handleSelectDraftType(type);
     // Slight delay so the CDC has rendered its loading state before we scroll
-    setTimeout(() => cdcRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+    scrollToDraft(80);
   };
+
+  function scrollToDraft(delay) {
+    clearTimeout(draftScrollTimer.current);
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    draftScrollTimer.current = setTimeout(() => cdcRef.current?.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth', block: 'start' }), delay);
+  }
 
   // When navigated from MismatchDetection with a pre-selected draft type
   // (e.g. Escalate Discrepancy → client draft), auto-trigger after data loads.
@@ -101,7 +110,7 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
     if (defaultDraftType && !loading && detail) {
       handleSelectDraftType(defaultDraftType);
       onDraftTypeConsumed?.();
-      setTimeout(() => cdcRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+      scrollToDraft(150);
     }
   }, [defaultDraftType, loading, detail]);
 
@@ -134,395 +143,128 @@ export default function InvoiceDetail({ reconciliationId, setCurrentPage, defaul
       setLoading(false);
     }
     fetchDetail();
-    return () => { controller.abort(); draftRequest.current?.abort(); clearTimeout(copyTimer.current); };
+    return () => { controller.abort(); draftRequest.current?.abort(); clearTimeout(copyTimer.current); clearTimeout(draftScrollTimer.current); };
   }, [reconciliationId]);
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <span className="font-mono text-ink text-sm">RETRIEVING COMPARATIVE LEDGERS...</span>
-      </div>
-    );
+  if (loading) return <div className="ws-page"><WorkspaceHeader title="Invoice Audit Analysis" />
+    <p role="status" className="ws-panel ws-state">Retrieving comparative ledgers…</p></div>;
+
+  if (error || !detail) return <div className="ws-page">
+    <WorkspaceHeader title={responseStatus === 404 ? "Invoice Record Not Found" : "Invoice Record Unavailable"}>
+      <button type="button" className="df-button df-button-secondary" onClick={() => setCurrentPage("ledger")}>Return to Ledger</button>
+    </WorkspaceHeader>
+    <p role="alert" className="ws-panel ws-state">Unable to locate the reconciliation record. {error}</p>
+  </div>;
+
+  if (detail.flag_type === "UNKNOWN_AMOUNT" || (detail.case_evidence_archived && detail.mismatch_type === "DUPLICATE_CLAIM")) {
+    const missing = detail.flag_type === "UNKNOWN_AMOUNT";
+    return <div className="ws-page ws-invoice">
+      <WorkspaceHeader title={missing ? "Missing invoice amounts" : "Internal duplicate review"}>
+        <button type="button" className="df-button df-button-secondary" onClick={() => setCurrentPage("ledger")}>Return to Ledger</button>
+      </WorkspaceHeader>
+      <section className="case-invoice-hero">
+        <div><p className="ws-label">{detail.client_gstin}</p><h2>{detail.invoice_number}</h2>
+          <p>{missing ? "A taxable value or ITC amount is missing or invalid. This record is excluded from ITC exposure." : "The original duplicate claim is kept in the case evidence. Review the latest source check below."}</p>
+          {missing && detail.case_evidence_archived && <p>This is the original case evidence. Review the latest evidence below.</p>}
+        </div>
+      </section>
+      <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId} />
+    </div>;
   }
 
-  if (error || !detail) {
-    return (
-      <div className="bg-paper p-6 border border-ink border-opacity-15 font-sans">
-        <h2 className="section-header">{responseStatus === 404 ? 'Invoice Record Not Found' : 'Invoice Record Unavailable'}</h2>
-        <p className="text-sm text-ink-70 mt-2">
-          Unable to locate reconciliation matches for the requested invoice.
-          {error && <span className="block mt-1 font-mono text-xs text-vermillion">{error}</span>}
-        </p>
-        <button type="button" onClick={() => setCurrentPage('ledger')}
-          className="mt-4 bg-brass text-ink px-4 py-2 text-xs font-semibold">
-          Return to Ledger
-        </button>
+  const mismatch = safeStr(detail.mismatch_type);
+  const missingRegister = mismatch === "MISSING_IN_REGISTER";
+  const missingStatement = mismatch === "MISSING_IN_2B";
+  const followUp = ["MISSING_IN_2B", "AMOUNT_MISMATCH", "TIMING_DIFFERENCE"].includes(mismatch);
+  const scoredAt = typeof detail.scored_at === "string" && Number.isFinite(Date.parse(detail.scored_at)) ? detail.scored_at : null;
+  const variance = detail.itc_variance == null ? null : safeFloat(detail.itc_variance);
+  const draftLabel = followUp ? "Draft Vendor Follow-Up" : "Draft Internal Review";
+  const sourceLabel = value => value === "gemini" ? "Gemini" : value === "template" ? "Rule-based template" : "Source unavailable";
+  const rows = [
+    ["Taxable value", detail.pr_taxable_value, detail.b_taxable_value],
+    ["CGST", detail.pr_cgst, detail.b_cgst],
+    ["SGST", detail.pr_sgst, detail.b_sgst],
+    ["IGST", detail.pr_igst, detail.b_igst],
+    ["Total ITC", detail.pr_total_itc_claimed, detail.b_itc_available],
+  ];
+  return <div className="ws-page ws-invoice">
+    <WorkspaceHeader title="Invoice Audit Analysis" description="Invoice evidence, reconciliation and CA review.">
+      <button type="button" onClick={() => setCurrentPage("ledger")} className="df-button df-button-secondary"><ArrowLeft size={15} aria-hidden="true" /> Back to ledger</button>
+      <button type="button" disabled={source !== "live"} onClick={() => { if (source === "live") window.print(); }}
+        className="df-button df-button-secondary"><Printer size={15} aria-hidden="true" /> Print record</button>
+    </WorkspaceHeader>
+    <section className="case-invoice-hero" aria-label="Invoice identity and exposure">
+      <div>
+        <div className="ws-actions"><RiskLabel risk={detail.risk_label} /><span>{reconciliationLabel(mismatch) || "Reconciliation record"}</span></div>
+        <h2>{safeStr(detail.invoice_number) || "Invoice"}</h2>
+        <p>{safeStr(detail.vendor_name) || "Supplier unavailable"} {detail.vendor_gstin && <> · <span className="ws-mono">{detail.vendor_gstin}</span></>}</p>
       </div>
-    );
-  }
-
-  // Safely coerce all values before any arithmetic
-  if (detail.flag_type === 'UNKNOWN_AMOUNT') return (
-    <div className="space-y-4">
-      <h1 className="page-title">Missing invoice amounts</h1>
-      <p>{detail.invoice_number} · {detail.client_gstin}</p>
-      {detail.case_evidence_archived && <p>This is the original case evidence. Review the latest evidence below.</p>}
-      <p>A taxable value or ITC amount is missing or invalid. This record is excluded from ITC exposure.</p>
-      <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId} />
-    </div>
-  );
-
-  if (detail.case_evidence_archived && detail.mismatch_type === 'DUPLICATE_CLAIM') return (
-    <div className="space-y-4">
-      <h1 className="page-title">Internal duplicate review</h1>
-      <p>{detail.invoice_number} · {detail.client_gstin}</p>
-      <p>The original duplicate claim is kept in the case evidence. Review the latest source check below.</p>
-      <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId} />
-    </div>
-  );
-
-  const prTaxableValue   = safeFloat(detail.pr_taxable_value);
-  const bTaxableValue    = safeFloat(detail.b_taxable_value);
-  const prCgst           = safeFloat(detail.pr_cgst);
-  const bCgst            = safeFloat(detail.b_cgst);
-  const prSgst           = safeFloat(detail.pr_sgst);
-  const bSgst            = safeFloat(detail.b_sgst);
-  const prIgst           = safeFloat(detail.pr_igst);
-  const bIgst            = safeFloat(detail.b_igst);
-  const prTotalItc       = safeFloat(detail.pr_total_itc_claimed);
-  const bItcAvailable    = safeFloat(detail.b_itc_available);
-  const itcAtRisk        = safeFloat(detail.itc_at_risk);
-  const scoredAt = typeof detail.scored_at === 'string' && Number.isFinite(Date.parse(detail.scored_at)) ? detail.scored_at : null;
-  const itcVariance = detail.itc_variance == null ? null : safeFloat(detail.itc_variance);
-  const invoiceNumber    = safeStr(detail.invoice_number);
-  const vendorName       = safeStr(detail.vendor_name) || 'UNKNOWN';
-  const vendorGstin      = safeStr(detail.vendor_gstin);
-  const riskLabel        = safeStr(detail.risk_label);
-  const mismatchType     = safeStr(detail.mismatch_type);
-  const filingPeriod     = safeStr(detail.filing_period) || 'N/A';
-  const prInvoiceDate    = safeStr(detail.pr_invoice_date) || safeStr(detail.invoice_date) || '';
-  const explanation      = safeStr(detail.explanation);
-  const followUp = ['MISSING_IN_2B', 'AMOUNT_MISMATCH', 'TIMING_DIFFERENCE'].includes(detail.mismatch_type);
-
-  const taxableDiff = Math.abs(prTaxableValue - bTaxableValue);
-  const isTaxableMismatch = taxableDiff > 100 && detail.pr_taxable_value !== null && detail.b_taxable_value !== null;
-
-  const prTax = prCgst + prSgst + prIgst;
-  const bTax  = bCgst  + bSgst  + bIgst;
-  const taxDiff = Math.abs(prTax - bTax);
-  const isTaxMismatch = taxDiff > 100 && prTax > 0 && bTax > 0;
-
-  const isMissingIn2B      = mismatchType === 'MISSING_IN_2B';
-  const isMissingInRegister= mismatchType === 'MISSING_IN_REGISTER';
-
-  return (
-    <div className="space-y-6 font-sans relative">
-      <div className="flex flex-wrap justify-between items-end gap-3 border-b border-ink border-opacity-10 pb-4">
-        <div>
-          <h1 className="page-title">Invoice Audit Analysis</h1>
-          <p className="body-secondary mt-1">
-            Row-level ledger audit: Purchase Register comparison against GSTR-2B.
-          </p>
-        </div>
-        <div className="flex gap-3">
-          <button type="button" onClick={() => setCurrentPage('ledger')}
-            className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans text-xs px-4 py-2">
-            BACK TO LEDGER
-          </button>
-          <button type="button" disabled={source !== 'live'} onClick={() => { if (source === 'live') window.print(); }}
-            className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans text-xs px-4 py-2 disabled:opacity-50">
-            PRINT RECORD
-          </button>
-        </div>
+      <div className="case-exposure"><p className="ws-label">ITC at risk</p><p className="ws-mono">{formatINR(detail.itc_at_risk)}</p>
+        {variance !== null && <small>ITC variance (PR minus 2B) · {formatINR(variance)}</small>}</div>
+      <dl className="case-identity-facts">
+        <div><dt>Client GSTIN</dt><dd>{safeStr(detail.client_gstin) || "Unavailable"}</dd></div>
+        <div><dt>Invoice date</dt><dd>{safeStr(detail.pr_invoice_date) || safeStr(detail.invoice_date) || "Unavailable"}</dd></div>
+        <div><dt>Filing period</dt><dd>{filingMonth(detail.filing_period) || "Unavailable"}</dd></div>
+        {scoredAt && <div><dt>Audit scored</dt><dd><time dateTime={scoredAt}>{new Date(scoredAt).toLocaleString()}</time></dd></div>}
+      </dl>
+    </section>
+    <section className="ws-panel case-discrepancy" aria-label="Detected discrepancy">
+      <div>
+        <p className="ws-label">Detected discrepancy · {sourceLabel(detail.explanation_source)}</p>
+        <p>{safeStr(detail.explanation) || "No discrepancy explanation recorded."}</p>
+        {detail.recommended_action && <p className="ws-text"><strong>Reconciliation guidance</strong> · {detail.recommended_action}</p>}
       </div>
-
-      {scoredAt && <p className="text-sm">Audit scored <time dateTime={scoredAt}>{scoredAt}</time></p>}
-      {itcVariance !== null && <p className="text-sm">ITC variance (PR minus 2B) · ₹{itcVariance.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</p>}
-
-      <div className="relative bg-paper p-6 border border-ink border-opacity-15 min-h-[380px] overflow-hidden">
-        {/* Vermillion rubber stamp */}
-        <div className="absolute top-12 left-1/2 -translate-x-1/2 md:translate-x-0 md:left-2/3 z-20 pointer-events-none select-none">
-          <div className="border-4 border-double border-vermillion text-vermillion px-6 py-2 rounded-sm font-fraunces text-base font-bold tracking-widest uppercase text-center bg-paper rotate-[-12deg] shadow-none opacity-85">
-            {mismatchType.replace(/_/g, ' ')}
-          </div>
-        </div>
-
-        {/* Info Header */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 border-b border-ink border-opacity-10 pb-4 mb-6">
-          <div>
-            <p className="label-caps">Invoice Number</p>
-            <p className="font-mono text-sm font-bold text-ink">{invoiceNumber}</p>
-          </div>
-          <div>
-            <p className="label-caps">Vendor Name / GSTIN</p>
-            <p className="font-sans text-xs font-bold text-ink truncate">{vendorName}</p>
-            <p className="font-mono text-[11px] text-ink-65">{vendorGstin}</p>
-          </div>
-          <div>
-            <p className="label-caps">Risk Rating</p>
-            <span className={`inline-block font-mono text-xs font-bold px-2 py-0.5 mt-1 border ${
-              riskLabel === 'CRITICAL' || riskLabel === 'HIGH'
-                ? 'border-vermillion text-vermillion bg-vermillion-5'
-                : riskLabel === 'MEDIUM'
-                  ? 'border-brass text-brass bg-brass-5'
-                  : 'border-ink border-opacity-30 text-ink-60'
-            }`}>
-              {riskLabel}
-            </span>
-          </div>
-        </div>
-
-        {/* Side-by-side Ledger columns */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 relative z-10">
-          {/* Purchase Register */}
-          <div className="space-y-4 border-r border-ink border-opacity-10 pr-0 md:pr-8">
-            <h3 className="section-header border-b border-ink border-opacity-15 pb-1 flex items-center justify-between">
-              <span>Purchase Register (Claimed)</span>
-              <span className="material-symbols-outlined text-sm text-ink-60">fact_check</span>
-            </h3>
-            {!isMissingInRegister ? (
-              <div className="space-y-3 font-sans text-xs">
-                <div className="flex justify-between">
-                  <span className="text-ink-65">Invoice Date</span>
-                  <span className="font-mono">{prInvoiceDate}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">Taxable Value</span>
-                  <span className={`font-mono font-semibold ${isTaxableMismatch ? 'text-vermillion bg-vermillion-5 font-bold px-1' : ''}`}>
-                    ₹{prTaxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">CGST Claimed</span>
-                  <span className="font-mono">₹{prCgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">SGST Claimed</span>
-                  <span className="font-mono">₹{prSgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">IGST Claimed</span>
-                  <span className="font-mono">₹{prIgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-15 pt-2 text-sm">
-                  <span className="font-semibold text-ink">Total ITC Claimed</span>
-                  <span className={`font-mono font-bold text-brass ${isTaxMismatch ? 'text-vermillion bg-vermillion-5 px-1' : ''}`}>
-                    ₹{prTotalItc.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center justify-center h-48 border border-dashed border-ink border-opacity-15 bg-ink-5">
-                <p className="text-xs text-ink-55 italic font-sans">No claimed entry in Purchase Register</p>
-              </div>
-            )}
-          </div>
-
-          {/* GSTR-2B */}
-          <div className="space-y-4">
-            <h3 className="section-header border-b border-ink border-opacity-15 pb-1 flex items-center justify-between">
-              <span>GSTR-2B Filing (Available)</span>
-              <span className="material-symbols-outlined text-sm text-ink-60">account_balance</span>
-            </h3>
-            {!isMissingIn2B ? (
-              <div className="space-y-3 font-sans text-xs">
-                <div className="flex justify-between">
-                  <span className="text-ink-65">Filing Period</span>
-                  <span className="font-mono font-bold text-brass">{filingPeriod}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">Taxable Value Reported</span>
-                  <span className={`font-mono font-semibold ${isTaxableMismatch ? 'text-vermillion bg-vermillion-5 font-bold px-1' : ''}`}>
-                    ₹{bTaxableValue.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">CGST Available</span>
-                  <span className="font-mono">₹{bCgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">SGST Available</span>
-                  <span className="font-mono">₹{bSgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-5 pt-2">
-                  <span className="text-ink-65">IGST Available</span>
-                  <span className="font-mono">₹{bIgst.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
-                </div>
-                <div className="flex justify-between border-t border-ink border-opacity-15 pt-2 text-sm">
-                  <span className="font-semibold text-ink">Total ITC Available</span>
-                  <span className={`font-mono font-bold text-brass ${isTaxMismatch ? 'text-vermillion bg-vermillion-5 px-1' : ''}`}>
-                    ₹{bItcAvailable.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-center justify-center h-48 border border-dashed border-vermillion border-opacity-25 bg-vermillion-5">
-                <p className="text-xs text-vermillion italic font-sans font-medium text-center px-4">
-                  No matching entry in the GSTR-2B records used for reconciliation
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
+      <div className="ws-actions">
+        <button type="button" className="df-button df-button-secondary" onClick={() => document.getElementById("invoice-ledgers")?.scrollIntoView({ block: "start" })}>Compare source values <ArrowDown size={14} aria-hidden="true" /></button>
+        <button type="button" className="df-button df-button-secondary" onClick={() => handleQuickDraft("client")}>Draft for client review</button>
+        <button type="button" className="df-button df-button-secondary" onClick={() => handleQuickDraft("vendor")}>{draftLabel}</button>
       </div>
-
-      {/* Conflict Analysis & Actions Panel */}
-      <div className="bg-paper p-6 border border-ink border-opacity-15">
-        <h2 className="section-header mb-2">Auditor Conflict Analysis</h2>
-        <div className="bg-ink-5 p-4 border border-ink border-opacity-10 text-xs text-ink space-y-2 font-sans">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold">Discrepancy Explanation:</span>
-              <span className="flex items-center gap-1 text-[9px] font-normal rounded-full ink-chip">
-                <span className="material-symbols-outlined text-[10px]">auto_awesome</span>
-                {detail.explanation_source === 'gemini' ? 'Gemini' : detail.explanation_source === 'template' ? 'Rule-based template' : 'Source unavailable'}
-              </span>
-            </div>
-            <span className="leading-relaxed">{explanation}</span>
-          </div>
-          <div className="flex gap-2 border-t border-ink border-opacity-10 pt-2 mt-2">
-            <span className="font-semibold">Financial Impact:</span>
-            <span className="font-mono text-vermillion font-bold tabular-nums">
-              ₹{itcAtRisk.toLocaleString('en-IN', { minimumFractionDigits: 2 })} claimed ITC is at risk of disallowance.
-            </span>
-          </div>
-          <div className="flex gap-2 border-t border-ink border-opacity-10 pt-2 mt-2">
-            <span className="font-semibold">Discrepancy Resolution Protocol:</span>
-            <span className="italic">
-              {detail.recommended_action}
-            </span>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-3 mt-6 justify-end">
-          {/* Triggers the "Draft Client Explanation" in the CDC below — honest
-              representation of escalating: draft the communication for your client. */}
-          <button type="button" onClick={() => handleQuickDraft('client')}
-            className="border border-ink border-opacity-50 text-ink btn-outline-hover font-sans font-semibold text-xs px-4 py-2">
-            Escalate to Client Relationship Team
-          </button>
-          <button type="button" onClick={() => handleQuickDraft('vendor')}
-            className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass">
-            {followUp ? 'Draft Vendor Follow-Up' : 'Draft Internal Review'}
-          </button>
-        </div>
+    </section>
+    {source !== "demo" && <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId}
+      vendorDraft={draftType === "vendor" && followUp ? draftText : ""} sandbox={sandbox} />}
+    <section id="invoice-ledgers" className="ws-panel case-anchor" aria-labelledby="invoice-ledgers-title">
+      <header className="ws-panel-heading"><div><h2 id="invoice-ledgers-title">Purchase Register vs GSTR-2B</h2><p className="ws-text">Recorded values for this invoice</p></div></header>
+      {(missingRegister || missingStatement) && <p className="case-message" data-tone="warning">{missingRegister ? "No claimed entry in Purchase Register" : "No matching entry in the GSTR-2B records used for reconciliation"}</p>}
+      <div className="ws-table-wrap" tabIndex={0} role="region" aria-label="Invoice source values">
+        <table className="ws-table case-comparison-table">
+          <thead><tr><th scope="col">Financial field</th><th className="ws-number" scope="col">Purchase Register (claimed)</th>
+            <th className="ws-number" scope="col">GSTR-2B (available)</th></tr></thead>
+          <tbody>{rows.map(([label, register, statement]) => <tr key={label}>
+            <th scope="row">{label}</th><td className="ws-number">{missingRegister ? "—" : formatINR(register)}</td>
+            <td className="ws-number">{missingStatement ? "—" : formatINR(statement)}</td>
+          </tr>)}</tbody>
+        </table>
       </div>
-
-      {source !== 'demo' && <InvoiceCase key={reconciliationId} reconciliationId={reconciliationId}
-        vendorDraft={draftType === 'vendor' && followUp ? draftText : ''} sandbox={sandbox} />}
-
-      {/* Communication Drafting Center — ref'd so action buttons above can scroll here */}
-      <div ref={cdcRef} className="bg-paper p-6 border border-ink border-opacity-15 mt-6">
-        <h2 className="section-header mb-2">Communication Drafting Center</h2>
-        <p className="body-secondary mb-4">
-          Firm assist: Draft professional follow-ups to suppliers or plain-language summaries for your client.
-        </p>
-
-        <div className="flex flex-wrap items-center gap-4 border-b border-ink border-opacity-10 pb-4 mb-4">
-          <button
-            type="button"
-            onClick={() => handleSelectDraftType('vendor')}
-            className={`font-sans font-semibold text-xs px-4 py-2 border transition-colors ${
-              draftType === 'vendor'
-                ? 'bg-brass text-ink border-brass'
-                : 'border-ink border-opacity-35 text-ink btn-outline-hover'
-            }`}
-          >
-            {followUp ? 'Draft Vendor Follow-Up' : 'Draft Internal Review'}
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSelectDraftType('client')}
-            className={`font-sans font-semibold text-xs px-4 py-2 border transition-colors ${
-              draftType === 'client'
-                ? 'bg-brass text-ink border-brass'
-                : 'border-ink border-opacity-35 text-ink btn-outline-hover'
-            }`}
-          >
-            Draft Client Explanation
-          </button>
-
-          {/* Language Toggle */}
-          <div className="flex items-center gap-1 p-0.5 rounded ml-auto ink-toggle-bar">
-            <button
-              type="button"
-              onClick={() => handleToggleLang('en')}
-              className={`text-[10px] font-sans font-bold px-2.5 py-1 rounded transition-all ${
-                lang === 'en' ? 'bg-paper text-ink shadow-sm' : 'text-ink-65 hover:text-ink'
-              }`}
-            >
-              ENGLISH
-            </button>
-            <button
-              type="button"
-              onClick={() => handleToggleLang('hi')}
-              className={`text-[10px] font-sans font-bold px-2.5 py-1 rounded transition-all ${
-                lang === 'hi' ? 'bg-paper text-ink shadow-sm' : 'text-ink-65 hover:text-ink'
-              }`}
-            >
-              हिन्दी (HINDI)
-            </button>
+    </section>
+    <section ref={cdcRef} className="ws-panel case-anchor case-drafts" aria-labelledby="invoice-drafts-title">
+      <header className="ws-panel-heading">
+        <div><h2 id="invoice-drafts-title">Communication Drafting Center</h2><p className="ws-text">Prepare a draft for review. Drafting leaves delivery and CA approval separate.</p></div>
+      </header>
+      <div className="ws-panel-body case-draft-body">
+        <div className="ws-actions">
+          <button type="button" aria-pressed={draftType === "vendor"} onClick={() => handleSelectDraftType("vendor")}
+            className={"df-button " + (draftType === "vendor" ? "ws-dark" : "df-button-secondary")}>{draftLabel}</button>
+          <button type="button" aria-pressed={draftType === "client"} onClick={() => handleSelectDraftType("client")}
+            className={"df-button " + (draftType === "client" ? "ws-dark" : "df-button-secondary")}>Draft Client Explanation</button>
+          <div className="ws-actions case-language" role="group" aria-label="Draft language">
+            <button type="button" aria-pressed={lang === "en"} onClick={() => handleToggleLang("en")}>English</button>
+            <button type="button" aria-pressed={lang === "hi"} onClick={() => handleToggleLang("hi")}>हिन्दी (Hindi)</button>
           </div>
         </div>
-
-        {/* Draft Output Pane */}
-        {draftType ? (
-          <div className="space-y-4">
-            {draftLoading ? (
-              <div className="flex items-center justify-center py-12 bg-ink-5 border border-ink border-opacity-10">
-                <span className="font-mono text-ink text-xs animate-pulse">GENERATING DRAFT COMM...</span>
-              </div>
-            ) : draftError ? (
-              <div className="bg-vermillion-5 p-4 border border-vermillion border-opacity-25 flex justify-between items-center text-xs text-vermillion font-mono">
-                <div>
-                  <span className="font-bold">Draft Generation Error:</span> {safeStr(draftError)}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => fetchDraft(draftType, lang)}
-                  className="bg-vermillion text-paper px-3 py-1 font-sans font-semibold text-xs hover:opacity-90 transition-opacity ml-4 shrink-0"
-                >
-                  Retry
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex justify-between items-center">
-                  <span className="flex items-center gap-1.5 text-[10px] text-ink-50 font-sans">
-                    <span className="material-symbols-outlined text-[12px] text-brass">auto_awesome</span>
-                    {draftProvenance?.source === 'gemini' ? 'Gemini' :
-                      draftProvenance?.source === 'template' ? 'Rule-based template' : 'Source unavailable'}
-                    {draftProvenance?.audience === 'internal' && ' · Internal review'}
-                    {' · Editable'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCopyToClipboard}
-                    className="flex items-center gap-1 text-[10px] text-brass hover:opacity-80 font-sans font-bold uppercase tracking-wider transition-opacity"
-                  >
-                    <span className="material-symbols-outlined text-xs">content_copy</span>
-                    {copied ? 'Copied!' : 'Copy to Clipboard'}
-                  </button>
-                  {copyError && <p role="alert" className="text-vermillion">{copyError}</p>}
-                </div>
-                <textarea
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  rows={8}
-                  className="w-full p-4 border border-ink border-opacity-20 font-mono text-xs text-ink bg-paper focus:outline-none focus:border-brass leading-relaxed"
-                  placeholder="Draft content goes here..."
-                />
-              </div>
-            )}
+        {!draftType ? <p className="ws-text">Select a draft type to get started.</p> : draftLoading ?
+          <p className="case-message case-progress" role="status">Preparing draft…</p> : draftError ?
+          <div className="case-message ws-actions" data-tone="error" role="alert"><span>Draft Generation Error: {safeStr(draftError)}</span>
+            <button type="button" className="df-button df-button-secondary" onClick={() => fetchDraft(draftType, lang)}>Retry</button></div>
+        : <>
+          <div className="ws-actions case-draft-copy">
+            <p className="ws-text">{sourceLabel(draftProvenance?.source)}{draftProvenance?.audience === "internal" && " · Internal review"} · Editable draft</p>
+            <button type="button" onClick={handleCopyToClipboard} className="df-button df-button-secondary"><Copy size={14} aria-hidden="true" /> {copied ? "Copied!" : "Copy to Clipboard"}</button>
           </div>
-        ) : (
-          <div className="flex flex-col items-center justify-center py-12 border border-dashed border-ink border-opacity-15 bg-ink-5 rounded">
-            <span className="material-symbols-outlined text-ink-35 text-2xl mb-2">chat_bubble_outline</span>
-            <p className="text-xs text-ink-55 italic font-sans">
-              Select draft option above to auto-generate communication follow-up.
-            </p>
-          </div>
-        )}
+          {copyError && <p role="alert" className="case-message" data-tone="error">{copyError}</p>}
+          <textarea aria-label="Editable communication draft" value={draftText} onChange={event => setDraftText(event.target.value)}
+            rows={8} className="ws-field ws-mono" placeholder="Draft content goes here..." />
+        </>}
       </div>
-    </div>
-  );
+    </section>
+  </div>;
 }

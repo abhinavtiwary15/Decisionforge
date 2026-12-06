@@ -89,6 +89,36 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     await caption('DecisionForge gives a CA firm one board for each client’s GST close and its blockers.');
     await click('Open supplier case');
     await visible('Scripted fixture planner');
+    await visible('CA approval required');
+    await visible('Proposed next action');
+    const trace = await page.$$eval('.case-trace-step', steps => steps.map(step => ({
+      provenance: step.querySelector('.case-provenance').textContent.trim(),
+      tool: step.querySelector('.case-tool-id').textContent.trim(),
+    })));
+    assert.ok(trace.length >= 2 && trace.every(step => step.provenance === 'Scripted' && step.tool));
+    await visible('Messages are processed in a simulated mailbox.');
+    for (const [width, height] of [[1366, 1100], [900, 950], [390, 844]]) {
+      await page.setViewport({ width, height, deviceScaleFactor: 1 });
+      await page.evaluate(() => document.fonts.ready);
+      const fitsViewport = await page.evaluate(() => {
+        const viewportWidth = document.documentElement.clientWidth;
+        return document.documentElement.scrollWidth <= viewportWidth &&
+          ['.case-review-grid', '.case-approval-form'].every(selector => {
+            const bounds = document.querySelector(selector)?.getBoundingClientRect();
+            return bounds?.width > 0 && bounds.left >= 0 && bounds.right <= viewportWidth + 1;
+          });
+      });
+      assert.ok(fitsViewport, 'Invoice Case and outreach approval fit the ' + width + 'px viewport');
+    }
+    await page.setViewport({ width: 1366, height: 1100, deviceScaleFactor: 1 });
+    const screenshotDir = process.env.DF_AGENT_SCREENSHOTS_DIR;
+    if (screenshotDir) {
+      await fs.mkdir(screenshotDir, { recursive: true });
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({path: path.join(screenshotDir, '11-invoice-case.png')});
+      const approval = await page.waitForSelector('.case-approval-form');
+      await approval.screenshot({path: path.join(screenshotDir, '15-ca-outreach-approval.png')});
+    }
     await visible('No matching entry in the GSTR-2B records used for reconciliation');
     await caption('The planner checked the statement and found a missing invoice. The CA reviews the exact email and reminder.', '[aria-label="Reconciliation case"]');
     await click('Approve both messages');
@@ -117,6 +147,10 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
     await visible('First email sent · Reminder canceled · Supplier reply recorded');
     await visible('Step 5');
     await visible('Scripted');
+    if (screenshotDir) {
+      const investigation = await page.waitForSelector('.case-investigation');
+      await investigation.screenshot({path: path.join(screenshotDir, '12-investigation-trace.png')});
+    }
     await click('Load unchanged statement');
     await visible('Latest evidence');
     await visible('Await fresh statement evidence');

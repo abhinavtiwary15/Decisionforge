@@ -1,48 +1,7 @@
-/**
- * src/components/Skeleton.jsx
- * ────────────────────────────
- * Reusable skeleton loading components.
- * Skeletons signal "data is loading" visually (animated pulse) vs. a static
- * text string like "GENERATING..." which reads as "stuck."
- *
- * Usage:
- *   <SkeletonTable rows={8} cols={6} />      — ledger / vendor table
- *   <SkeletonStatStrip />                     — 4-card stats strip
- *   <SkeletonCard />                          — generic content card
- *   <SkeletonText lines={3} />               — body text block
- */
-
-import React from 'react';
-
-/* ── Base pulse animation ─────────────────────────────────────────────────── */
-function Pulse({ className = '', style = {} }) {
-  return (
-    <div
-      className={className}
-      style={{
-        background: 'linear-gradient(90deg, rgba(27,24,17,0.07) 25%, rgba(27,24,17,0.12) 50%, rgba(27,24,17,0.07) 75%)',
-        backgroundSize: '200% 100%',
-        animation: 'skeleton-shimmer 1.4s infinite linear',
-        ...style,
-      }}
-    />
-  );
+function Pulse({ style }) {
+  return <div aria-hidden="true" className="df-skeleton" style={style} />;
 }
 
-/* Global shimmer keyframe injected once */
-if (typeof document !== 'undefined' && !document.getElementById('skeleton-style')) {
-  const style = document.createElement('style');
-  style.id = 'skeleton-style';
-  style.textContent = `
-    @keyframes skeleton-shimmer {
-      0%   { background-position: 200% 0; }
-      100% { background-position: -200% 0; }
-    }
-  `;
-  document.head.appendChild(style);
-}
-
-/* ── Table skeleton ───────────────────────────────────────────────────────── */
 export function SkeletonTable({ rows = 8, cols = 6 }) {
   return (
     <div className="bg-paper border border-ink border-opacity-15 overflow-hidden">
@@ -67,7 +26,7 @@ export function SkeletonTable({ rows = 8, cols = 6 }) {
 /* ── Stats strip (4 cards) ────────────────────────────────────────────────── */
 export function SkeletonStatStrip({ cards = 4 }) {
   return (
-    <div className={`grid grid-cols-1 md:grid-cols-${cards} gap-4`}>
+    <div className={`grid grid-cols-1 gap-4 ${cards === 3 ? 'md:grid-cols-3' : 'md:grid-cols-4'}`}>
       {Array.from({ length: cards }).map((_, i) => (
         <div key={i} className="bg-paper p-4 border border-ink border-opacity-15 space-y-3">
           <Pulse style={{ height: 8, width: '60%', borderRadius: 1 }} />
@@ -109,11 +68,12 @@ export function SkeletonText({ lines = 3 }) {
 export function SkeletonPage({ title = '' }) {
   return (
     <div className="space-y-6 font-sans">
+      <p className="sr-only" role="status">Loading workspace data…</p>
       {/* Header bar */}
       <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
         <div className="space-y-2">
           {title
-            ? <h1 className="font-fraunces text-2xl font-bold text-ink opacity-20">{title}</h1>
+            ? <h1 className="df-section-heading">{title}</h1>
             : <Pulse style={{ height: 22, width: 260, borderRadius: 1 }} />
           }
           <Pulse style={{ height: 10, width: 340, borderRadius: 1 }} />

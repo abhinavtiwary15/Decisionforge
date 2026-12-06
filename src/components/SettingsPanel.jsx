@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { X } from 'lucide-react';
 import { useAppData } from '../AppDataContext';
 import { api, safeStr } from '../api';
 
@@ -32,14 +33,6 @@ function validateGstin(raw) {
   return null; // valid
 }
 
-/**
- * SettingsPanel
- * A slide-over panel (fixed right drawer) that opens via the gear icon in the
- * Sidebar footer. Replaces the full Settings page.
- *
- * Props:
- *   onClose     — () => void
- */
 export default function SettingsPanel({ onClose }) {
   const { profile: contextProfile, updateProfile, clients, setClients } = useAppData() || {};
 
@@ -93,89 +86,58 @@ export default function SettingsPanel({ onClose }) {
 
   const clientList = Array.isArray(clients) ? clients : [];
 
-  const TABS = [
-    { id: 'profile', label: 'Profile', icon: 'person' },
-    { id: 'clients', label: 'Clients', icon: 'business' },
-  ];
+  const tabs = [{ id: 'profile', label: 'Profile' }, { id: 'clients', label: 'Clients' }];
 
   return (
-    <dialog ref={dialog} aria-labelledby="settings-title"
-      onCancel={event => { event.preventDefault(); onClose(); }}
-      className="m-auto w-[560px] max-w-[95vw] max-h-[85vh] bg-[#FAF8F5] text-ink font-sans shadow-2xl rounded-sm border border-ink/20 backdrop:bg-black/50">
-      <div className="flex max-h-[85vh] flex-col">
-          {/* Panel Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-ink border-opacity-10 shrink-0"
-            style={{ backgroundColor: '#1B1811' }}>
-          <div className="flex items-center gap-2">
-            <span className="material-symbols-outlined text-lg" style={{ color: '#A9781E' }}>settings</span>
-            <h2 id="settings-title" className="font-fraunces text-base font-bold" style={{ color: '#F3EEE2' }}>Settings</h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 opacity-60 hover:opacity-100 transition-opacity"
-            style={{ color: '#F3EEE2' }}
-            aria-label="Close settings"
-            autoFocus
-          >
-            <span className="material-symbols-outlined text-xl">close</span>
+    <dialog ref={dialog} aria-labelledby="settings-title" className="df-settings"
+      onCancel={event => { event.preventDefault(); onClose(); }}>
+      <div className="df-settings-frame">
+        <header className="df-settings-header">
+          <h2 id="settings-title" className="df-section-heading">Settings</h2>
+          <button type="button" onClick={onClose} className="df-icon-button" aria-label="Close settings" autoFocus>
+            <X size={21} aria-hidden="true" />
           </button>
-        </div>
-
-        {/* Tab Bar */}
-        <div className="flex border-b border-ink border-opacity-10 shrink-0 overflow-x-auto">
-          {TABS.map(t => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`flex items-center gap-1.5 px-4 py-2.5 text-[11px] font-sans font-semibold transition-colors border-b-2 whitespace-nowrap ${
-                tab === t.id
-                  ? 'border-brass text-brass'
-                  : 'border-transparent text-ink-45 hover:text-ink'
-              }`}
-            >
-              <span className="material-symbols-outlined text-[14px]">{t.icon}</span>
-              {t.label}
+        </header>
+        <div className="df-settings-tabs" role="group" aria-label="Settings sections">
+          {tabs.map(item => (
+            <button key={item.id} type="button" aria-pressed={tab === item.id} onClick={() => setTab(item.id)}>
+              {item.label}
             </button>
           ))}
         </div>
-
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
-
-          {/* ─── PROFILE TAB ─── */}
+        <div className="df-settings-content">
           {tab === 'profile' && (
             <div className="space-y-4">
-              <p className="text-[10px] text-ink-45 font-mono uppercase tracking-wider">Auditor Identity — appears on generated PDF reports</p>
+              <h3 className="df-section-heading">Preparer profile</h3>
+              <p className="df-muted">These details appear on generated PDF reports.</p>
               <Field label="Full Name">
                 <input type="text" required aria-label="Preparer name" value={profile.name}
                   onChange={e => setProfile({ ...profile, name: e.target.value })}
-                  className="input-field" />
+                  className="df-field" />
               </Field>
               <Field label="Role / Designation">
                 <input type="text" value={profile.role}
                   onChange={e => setProfile({ ...profile, role: e.target.value })}
-                  className="input-field" />
+                  className="df-field" />
               </Field>
               <Field label="Firm / Organisation">
                 <input type="text" value={profile.firm}
                   onChange={e => setProfile({ ...profile, firm: e.target.value })}
-                  className="input-field" />
+                  className="df-field" />
               </Field>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field label="ICA Licence No.">
                   <input type="text" value={profile.license}
                     onChange={e => setProfile({ ...profile, license: e.target.value })}
-                    className="input-field font-mono" />
+                    className="df-field df-identifier" />
                 </Field>
                 <Field label="Email">
                   <input type="email" value={profile.email}
                     onChange={e => setProfile({ ...profile, email: e.target.value })}
-                    className="input-field" />
+                    className="df-field" />
                 </Field>
               </div>
-              {saveStatus === 'error' && <p role="alert" className="text-vermillion text-xs">Enter a preparer name before saving.</p>}
+              {saveStatus === 'error' && <p role="alert" className="df-notice" data-tone="error">Enter a preparer name before saving.</p>}
               <SaveRow status={saveStatus} onSave={() => handleSave('profile')} />
             </div>
           )}
@@ -183,11 +145,8 @@ export default function SettingsPanel({ onClose }) {
           {/* ─── CLIENTS TAB ─── */}
           {tab === 'clients' && (
             <div className="space-y-4">
-              <div className="border border-ink border-opacity-15 p-3 bg-paper">
-                <h3 className="text-xs font-bold text-ink mb-2 uppercase tracking-wider flex items-center gap-1.5">
-                  <span className="material-symbols-outlined text-sm text-brass">person_add</span>
-                  Onboard New Client Entity
-                </h3>
+              <div className="df-panel">
+                <h3 className="df-section-heading mb-3">Onboard New Client Entity</h3>
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -225,111 +184,82 @@ export default function SettingsPanel({ onClose }) {
                   className="space-y-2 text-xs"
                 >
                   <div>
-                    <label htmlFor="settings-client-gstin" className="label-caps mb-1 block">Client GSTIN *</label>
+                    <label htmlFor="settings-client-gstin" className="df-field-label mb-1">Client GSTIN *</label>
                     <input
                       type="text"
                       placeholder="e.g. 27AABCU9603R1ZV"
                       id="settings-client-gstin" value={newGstin}
                       onChange={(e) => setNewGstin(e.target.value.toUpperCase())}
                       maxLength={15}
-                      className="input-field font-mono uppercase"
+                      className="df-field df-identifier uppercase"
                       required
                     />
                   </div>
                   <div>
-                    <label htmlFor="settings-client-name" className="label-caps mb-1 block">Display / Company Name (Optional)</label>
+                    <label htmlFor="settings-client-name" className="df-field-label mb-1">Display / Company Name (Optional)</label>
                     <input
                       type="text"
                       placeholder="e.g. Acme Logistics Pvt Ltd"
                       id="settings-client-name" value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      className="input-field"
+                      className="df-field"
                     />
                   </div>
 
                   {clientAddError && (
-                    <div className="text-[11px] text-red-700 font-sans border border-red-700/30 bg-red-50 p-2 rounded flex items-start gap-1.5 leading-relaxed">
-                      <span className="material-symbols-outlined text-sm shrink-0 mt-0.5">error</span>
-                      <div>
-                        <span className="font-semibold block mb-0.5">Onboarding Error</span>
-                        <span>{clientAddError}</span>
-                      </div>
-                    </div>
+                    <p role="alert" className="df-notice" data-tone="error"><strong>Onboarding Error</strong> {clientAddError}</p>
                   )}
-
-                  {clientAddSuccess && (
-                    <div className="text-[11px] text-brass font-sans border border-brass/40 bg-brass/10 p-1.5 flex items-center gap-1">
-                      <span className="material-symbols-outlined text-sm shrink-0">check_circle</span>
-                      <span>{clientAddSuccess}</span>
-                    </div>
-                  )}
+                  {clientAddSuccess && <p role="status" className="df-notice" data-tone="success">{clientAddSuccess}</p>}
 
                   <button
                     type="submit"
                     disabled={submittingClient || !newGstin.trim()}
-                    className="w-full bg-brass text-ink font-semibold text-xs py-1.5 hover:bg-brass-hover disabled:opacity-50 transition-opacity border border-brass flex items-center justify-center gap-1"
+                    className="df-button df-button-primary"
                   >
                     {submittingClient ? 'Validating GSTIN…' : 'Register Client Entity'}
                   </button>
                 </form>
               </div>
 
-              <p className="text-[10px] text-ink-45 font-mono uppercase tracking-wider pt-2 border-t border-ink border-opacity-10">
-                Registered Client Entities ({clientList.length})
-              </p>
+              <h3 className="df-section-heading">Registered Client Entities ({clientList.length})</h3>
               {clientList.length === 0 ? (
-                <div className="text-center py-8 text-ink-45 text-xs font-mono">
-                  No clients onboarded yet.
-                </div>
+                <p className="df-empty">No clients onboarded yet.</p>
               ) : (
-                <div className="space-y-1 max-h-[220px] overflow-y-auto pr-1">
-                  <div className="grid grid-cols-[1fr_auto_auto] gap-2 px-2 py-1 text-[10px] font-semibold text-ink-45 uppercase tracking-wider border-b border-ink border-opacity-10 sticky top-0 bg-paper">
-                    <span>Client Entity</span>
-                    <span className="text-right">Invoices</span>
-                    <span className="text-right">ITC Risk</span>
-                  </div>
-                  {clientList.map((c, i) => (
-                    <div key={i}
-                      className={`grid grid-cols-[1fr_auto_auto] gap-2 px-2 py-1.5 text-[11px] ${i % 2 === 0 ? 'bg-ink/[0.03]' : ''}`}>
-                      <div className="overflow-hidden">
-                        <p className="font-mono text-ink truncate font-semibold">{safeStr(c.client_gstin)}</p>
-                        {c.client_name && c.client_name !== c.client_gstin && (
-                          <p className="text-[9px] text-ink-45 truncate">{c.client_name}</p>
-                        )}
-                      </div>
-                      <span className="font-mono text-ink-45 text-right self-center">
-                      {Number(c.total_invoice_count || 0).toLocaleString('en-IN')}
-                      </span>
-                      <span className="font-mono text-brass text-right self-center">
-                        ₹{Number(c.total_itc_at_risk || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                      </span>
-                    </div>
-                  ))}
+                <div className="overflow-x-auto">
+                  <table className="df-table">
+                    <thead>
+                      <tr><th scope="col">Client Entity</th><th scope="col" className="df-financial">Invoices</th><th scope="col" className="df-financial">ITC Risk</th></tr>
+                    </thead>
+                    <tbody>
+                      {clientList.map(c => (
+                        <tr key={c.client_gstin}>
+                          <td className="break-all">
+                            <span className="df-identifier font-semibold">{safeStr(c.client_gstin)}</span>
+                            {c.client_name && c.client_name !== c.client_gstin && <p className="df-muted">{c.client_name}</p>}
+                          </td>
+                          <td className="df-financial">{Number(c.total_invoice_count || 0).toLocaleString('en-IN')}</td>
+                          <td className="df-financial">₹{Number(c.total_itc_at_risk || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
           )}
-
         </div>
-
-        {/* Panel Footer */}
-        <div className="px-5 py-3 border-t border-ink border-opacity-10 shrink-0 text-[10px] text-ink-45 flex items-center justify-between">
-          <span>DecisionForge v1.0 · Audit Ledger Portal</span>
-          <button type="button" onClick={onClose}
-            className="text-ink-45 hover:text-ink underline underline-offset-2">
-            Close
-          </button>
-        </div>
+        <footer className="df-settings-footer">
+          <button type="button" className="df-button df-button-secondary" onClick={onClose}>Close</button>
+        </footer>
       </div>
     </dialog>
-);
+  );
 }
 
-// ─── Small helper sub-components ─────────────────────────────────────────────
 function Field({ label, children }) {
   return (
-    <label className="flex flex-col gap-1">
-      <span className="label-caps">{label}</span>
+    <label className="grid gap-1">
+      <span className="df-field-label">{label}</span>
       {children}
     </label>
   );
@@ -337,22 +267,11 @@ function Field({ label, children }) {
 
 function SaveRow({ status, onSave }) {
   return (
-    <div className="flex items-center justify-between pt-2">
-      <div className="text-xs">
-        {status === 'success' && (
-          <span className="text-brass flex items-center gap-1">
-            <span className="material-symbols-outlined text-sm">check_circle</span>
-            Saved successfully
-          </span>
-        )}
+    <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+      <div>
+        {status === 'success' && <span role="status" className="df-status" data-tone="success">Saved successfully</span>}
       </div>
-      <button
-        type="button"
-        onClick={onSave}
-        className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass"
-      >
-        SAVE
-      </button>
+      <button type="button" onClick={onSave} className="df-button df-button-primary">SAVE</button>
     </div>
   );
 }

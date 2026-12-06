@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { downloadFile } from '../exports.mjs';
 
-const button = 'border border-ink/40 px-3 py-2 text-sm font-semibold btn-outline-hover disabled:opacity-50';
+const button = 'df-button df-button-secondary';
 
 export default function ClosePackPanel({ period, onSigned, canManage, onAssign }) {
   const [state, setState] = useState(null);
@@ -61,7 +61,7 @@ export default function ClosePackPanel({ period, onSigned, canManage, onAssign }
   const data = state?.data;
   const pack = data?.preview;
   return (
-    <section aria-label="Close pack" className="border border-ink/20 p-4 space-y-3 text-sm">
+    <section aria-label="Close pack" className="ws-panel ws-panel-body ws-close-pack space-y-3 text-sm">
       <h3 className="font-semibold text-base">Close pack</h3>
       {!state && <p role="status">Loading pack…</p>}
       {(error || state?.error) && <p role="alert" className="text-vermillion">{error || state.error}</p>}
@@ -107,9 +107,9 @@ export default function ClosePackPanel({ period, onSigned, canManage, onAssign }
             run('sign', new FormData(event.currentTarget).get('disposition') || '');
           }}>
             {pack.unresolved.length > 0 && <label className="block">Carry-forward decision
-              <textarea name="disposition" required maxLength={1000} className="block w-full border p-2" />
+              <textarea name="disposition" required maxLength={1000} className="ws-field block" />
             </label>}
-            <button className={button} type="submit" disabled={Boolean(operation)}>Sign this version</button>
+            <button className="df-button ws-dark" type="submit" disabled={Boolean(operation)}>Sign this version</button>
           </form>}
         {!data.can_sign && !period.reviewer_user_id && data.digest !== data.versions[0]?.digest &&
           <div className="border border-brass/50 bg-ink-5 p-3 space-y-2">

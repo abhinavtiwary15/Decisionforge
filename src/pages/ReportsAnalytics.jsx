@@ -2,7 +2,7 @@ import { benchmarkSeries } from '../benchmark.mjs';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, Legend, ResponsiveContainer,
-  CartesianGrid, Cell, PieChart, Pie, AreaChart, Area
+  CartesianGrid, Cell, PieChart, Pie
 } from 'recharts';
 import { useScopedData } from '../useScopedData';
 import { downloadFile, requireSnapshot } from '../exports.mjs';
@@ -10,27 +10,79 @@ import { renderReport } from '../reports.mjs';
 import { api, safeStr, safeFloat, safeInt } from '../api';
 import { useAppData } from '../AppDataContext';
 import { SkeletonCard } from '../components/Skeleton';
+import { filingMonth, formatCount, formatINR, isFilingMonth, WorkspaceHeader } from '../components/FinancialView';
+import { Download } from 'lucide-react';
 
 // ─── Colour tokens (match design system) ───────────────────────────────────
 const C = {
-  ink:    '#1B1811',
-  brass:  '#A9781E',
-  paper:  '#F3EEE2',
-  red:    '#A63A2E',
-  ink45:  'rgba(27,24,17,0.45)',
-  grid:   'rgba(27,24,17,0.08)',
-  tooltip: { backgroundColor: '#F3EEE2', borderColor: '#1B1811', borderRadius: '0px', fontSize: '11px', fontFamily: 'IBM Plex Sans' },
+  ink:    'var(--color-ink)',
+  brass:  'var(--color-accent-ink)',
+  paper:  'var(--color-paper)',
+  red:    'var(--color-danger-ink)',
+  ink45:  'var(--ws-muted)',
+  grid:   'var(--ws-rule)',
+  tooltip: { backgroundColor: 'var(--df-chart-tip)', borderColor: 'var(--df-control-line)', color: 'var(--df-chart-tip-ink)', borderRadius: '0px', fontSize: '11px', fontFamily: 'Manrope' },
+  tooltipText: { color: 'var(--df-chart-tip-ink)' },
 };
 
-const INR = (v) => `₹${Number(v || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 })}`;
+const INR = formatINR;
+const compact = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 });
+const tick = { fill: 'var(--ws-muted)', fontSize: 10 };
+const categories = {
+  CLEAN_MATCH: ['Clean matches', 'var(--ws-success)'],
+  MISSING_IN_2B: ['Missing in GSTR-2B', 'var(--ws-critical)'],
+  AMOUNT_MISMATCH: ['Amount mismatch', 'var(--ws-warning)'],
+  TIMING_DIFFERENCE: ['Timing difference', 'var(--color-series)'],
+  DUPLICATE_CLAIM: ['Duplicate claim', 'var(--ws-info)'],
+  MISSING_IN_REGISTER: ['Missing in register', 'var(--df-chart-unrated)'],
+};
+
+function FilingTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  return <div className="ws-chart-tip"><strong>{filingMonth(row.filing_period)}</strong>
+    <div>ITC at risk · {formatINR(row.total_itc_at_risk)}</div>
+    <div>Mismatches · {formatCount(safeInt(row.mismatch_count))}</div>
+  </div>;
+}
+
+function FilingExposureChart({ rows }) {
+  const dated = rows.filter(row => isFilingMonth(row.filing_period)).sort((a, b) => a.filing_period.localeCompare(b.filing_period));
+  const undated = rows.filter(row => !isFilingMonth(row.filing_period));
+  return <>
+    {dated.length ? <div className="ws-panel-body">
+      <div className="ws-chart">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={dated} margin={{ top: 4, right: 10, left: 5, bottom: 2 }} barCategoryGap="30%">
+            <CartesianGrid vertical={false} stroke="var(--ws-rule)" />
+            <XAxis dataKey="filing_period" tickFormatter={filingMonth} tick={tick} minTickGap={16} tickLine={false} axisLine={false} />
+            <YAxis tickFormatter={value => '₹' + compact.format(value)} width={48} tick={tick} tickLine={false} axisLine={false} />
+            <Tooltip content={<FilingTooltip />} cursor={{ fill: 'var(--df-chart-cursor)' }} />
+            <Bar isAnimationActive={false} dataKey="total_itc_at_risk" fill="var(--color-series)" maxBarSize={56} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      <div className="ws-report-months" aria-label="Filing period values">{dated.map(row => <div key={row.filing_period}>
+        <span className="ws-label">{filingMonth(row.filing_period)}</span>
+        <span className="ws-mono">{formatINR(row.total_itc_at_risk)}</span>
+        <small className="ws-text">{formatCount(safeInt(row.mismatch_count))} mismatches</small>
+      </div>)}</div>
+    </div> : <p className="ws-state">No dated filing periods in this scope.</p>}
+    {undated.map((row, index) => <div className="ws-unfiled" key={safeStr(row.filing_period) + index}>
+      <strong>{safeStr(row.filing_period) || 'Filing period unavailable'}</strong>
+      <span className="ws-text">{formatCount(safeInt(row.mismatch_count))} mismatches · {formatINR(row.total_itc_at_risk)} at risk</span>
+    </div>)}
+  </>;
+}
+
 // ─── Custom Tooltip ──────────────────────────────────────────────────────────
 function CustomTooltip({ active, payload, label, currency }) {
   if (!active || !payload || !payload.length) return null;
   return (
-    <div className="bg-paper border border-ink border-opacity-30 p-2 text-[10px] font-sans shadow-sm">
-      <p className="font-mono font-bold text-ink mb-1">{label}</p>
+    <div className="ws-chart-tip">
+      <p className="font-mono font-bold mb-1">{label}</p>
       {payload.map((p, i) => (
-        <p key={i} style={{ color: p.color }}>
+        <p key={i}>
           {p.name}: {currency ? INR(p.value) : Number(p.value).toLocaleString('en-IN')}
         </p>
       ))}
@@ -44,19 +96,17 @@ export default function ReportsAnalytics() {
   const bigqueryAvailable = context.bigqueryAvailable !== false;
   const [dataSource, setDataSource] = useState(bigqueryAvailable ? 'bigquery' : 'local');
   const activeSource = bigqueryAvailable ? dataSource : 'local';
-  return <>
-    {context.session.imports_enabled && <label className="block mb-4">
-      <span className="label-caps">Reports source</span>
-      <select className="ml-2 bg-paper border border-ink/35 p-1" value={activeSource} onChange={event => setDataSource(event.target.value)}>
-        {bigqueryAvailable && <option value="bigquery">BigQuery (cloud)</option>}
-        <option value="local">Imported locally</option>
-      </select>
-    </label>}
-    {activeSource === 'local' ? <LocalReports context={context} /> : <CloudReports />}
-  </>;
+  const sourceControl = context.session.imports_enabled && <label className="ws-field-group ws-report-source">
+    <span className="ws-label">Reports source</span>
+    <select className="ws-field" value={activeSource} onChange={event => setDataSource(event.target.value)}>
+      {bigqueryAvailable && <option value="bigquery">BigQuery (cloud)</option>}
+      <option value="local">Imported locally</option>
+    </select>
+  </label>;
+  return activeSource === "local" ? <LocalReports context={context} sourceControl={sourceControl} /> : <CloudReports sourceControl={sourceControl} />;
 }
 
-function LocalReports({ context }) {
+function LocalReports({ context, sourceControl }) {
   const [client, setClient] = useState('');
   const [type, setType] = useState('summary');
   const [feedback, setFeedback] = useState(null);
@@ -83,37 +133,76 @@ function LocalReports({ context }) {
     }
   }
 
-  return <section className="space-y-4">
-    <h1 className="page-title">Reports &amp; Analytics · Imported locally</h1>
-    <p>These reports use completed local runs for the selected client. BigQuery is a separate source.</p>
-    <label className="block">Client <select value={client} onChange={event => { setFeedback(null); setClient(event.target.value); }}>
-      <option value="">All authorized clients</option>
-      {(context.session.clients || []).map(gstin => <option key={gstin} value={gstin}>{gstin}</option>)}
-    </select></label>
-    {result.loading ? <p role="status">Loading local reconciliation…</p> :
-      result.error ? <p role="alert">Local reconciliation unavailable. {result.error}</p> :
-      result.data?.total ? <div className="space-y-2">
-        <p>{result.data.total} classified invoices · Snapshot {result.data.snapshot_at}</p>
-        <ul>{result.data.data.clients.map(row => <li key={row.client_gstin}>
-          {row.client_gstin} · {row.total_invoices} invoices · {INR(row.total_itc_at_risk)} at risk
-        </li>)}</ul>
-      </div> : <p>No classified invoices in completed local runs for this scope.</p>}
-    <form className="space-x-3" onSubmit={exportPdf}>
-      <label>PDF report <select value={type} onChange={event => { setFeedback(null); setType(event.target.value); }}>
-        <option value="summary">Summary risk report</option>
-        <option value="detailed">Detailed mismatch audit log</option>
-        <option value="compliance">Vendor compliance assessment</option>
-        <option value="quality">Data quality defect list</option>
-      </select></label>
-      <button className="bg-brass text-ink px-4 py-2" disabled={feedback?.busy || result.loading || Boolean(result.error)}>
-        {feedback?.busy ? 'Generating…' : 'Generate PDF'}
-      </button>
-    </form>
-    {feedback?.error && <p role="alert">{feedback.error}</p>}
-  </section>;
+  const snapshot = result.data;
+  const clients = snapshot?.data?.clients || [];
+  const trend = snapshot?.data?.trend || [];
+  const distribution = snapshot?.data?.distribution || [];
+  const distributed = distribution.reduce((sum, row) => sum + safeInt(row.value), 0);
+  return <div className="ws-page ws-reports">
+    <WorkspaceHeader title="Reports & Analytics · Imported locally" description="Inspect completed local runs and generate a PDF for the chosen client scope.">
+      {sourceControl}
+    </WorkspaceHeader>
+    <div className="ws-overview-grid">
+      <section className="ws-panel ws-report-summary">
+        <header className="ws-panel-heading"><div><h2>Report snapshot</h2><p className="ws-text">Completed runs for the selected scope</p></div></header>
+        {result.loading ? <p role="status" className="ws-state">Loading local reconciliation…</p> :
+          result.error ? <p role="alert" className="ws-state">Local reconciliation unavailable. {result.error}</p> :
+          snapshot?.total ? <div className="ws-panel-body">
+            <p className="ws-report-total ws-mono">{formatINR(clients.reduce((sum, row) => sum + safeFloat(row.total_itc_at_risk), 0))}</p>
+            <p className="ws-label">Total ITC at risk</p>
+            <p className="ws-text">{formatCount(snapshot.total)} classified invoices · {formatCount(clients.length)} clients</p>
+            <p className="ws-text">Snapshot · <time dateTime={snapshot.snapshot_at}>{new Date(snapshot.snapshot_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</time></p>
+          </div> : <p className="ws-state">No classified invoices in completed local runs for this scope.</p>}
+      </section>
+      <section className="ws-panel ws-report-controls">
+        <header className="ws-panel-heading"><div><h2>Audit Report Builder</h2><p className="ws-text">Choose a client and the content to include.</p></div></header>
+        <form className="ws-panel-body" onSubmit={exportPdf}>
+          <label className="ws-field-group"><span className="ws-label">Client</span><select className="ws-field" value={client} onChange={event => { setFeedback(null); setClient(event.target.value); }}>
+            <option value="">All authorized clients</option>
+            {(context.session.clients || []).map(gstin => <option key={gstin} value={gstin}>{gstin}</option>)}
+          </select></label>
+          <label className="ws-field-group"><span className="ws-label">PDF report</span><select className="ws-field" value={type} onChange={event => { setFeedback(null); setType(event.target.value); }}>
+            <option value="summary">Summary risk report</option><option value="detailed">Detailed mismatch audit log</option>
+            <option value="compliance">Vendor compliance assessment</option><option value="quality">Data quality defect list</option>
+          </select></label>
+          <button className="df-button ws-dark" type="submit" disabled={feedback?.busy || result.loading || Boolean(result.error)}>
+            <Download size={15} aria-hidden="true" /> {feedback?.busy ? "Generating…" : "Generate PDF"}
+          </button>
+          {feedback?.error && <p className="ws-text" role="alert">{feedback.error}</p>}
+        </form>
+      </section>
+    </div>
+    {snapshot?.total > 0 && <>
+      <div className="ws-overview-grid">
+        <section className="ws-panel">
+          <header className="ws-panel-heading"><div><h2>Exposure by filing period</h2><p className="ws-text">ITC at risk in the selected snapshot</p></div></header>
+          <FilingExposureChart rows={trend} />
+        </section>
+        <section className="ws-panel">
+          <header className="ws-panel-heading"><div><h2>Reconciliation breakdown</h2><p className="ws-text">Invoice counts by outcome</p></div></header>
+          <div className="ws-panel-body ws-share-list">{distribution.length ? distribution.map(row => {
+            const [label, color] = categories[row.name] || [safeStr(row.name).replaceAll("_", " ") || "Unclassified", "var(--ws-muted)"];
+            return <div className="ws-share-row" key={row.name}>
+              <span>{label}</span><span className="ws-track" aria-hidden="true"><span style={{ width: (distributed ? 100 * row.value / distributed : 0) + "%", "--swatch": color }} /></span>
+              <span className="ws-number">{formatCount(row.value)}</span>
+            </div>;
+          }) : <p className="ws-text">No outcome breakdown for this snapshot.</p>}</div>
+        </section>
+      </div>
+      <section className="ws-panel">
+        <header className="ws-panel-heading"><div><h2>Client summary</h2><p className="ws-text">Figures used for this local report scope</p></div></header>
+        <div className="ws-table-wrap" tabIndex={0} role="region" aria-label="Local report client summary">
+          <table className="ws-table"><thead><tr><th scope="col">Client GSTIN</th><th scope="col" className="ws-number">Invoices</th><th scope="col" className="ws-number">ITC at risk</th></tr></thead>
+            <tbody>{clients.map(row => <tr key={row.client_gstin}><th scope="row" className="ws-table-id">{row.client_gstin}</th>
+              <td className="ws-number">{formatCount(row.total_invoices)}</td><td className="ws-number">{formatINR(row.total_itc_at_risk)}</td></tr>)}</tbody>
+          </table>
+        </div>
+      </section>
+    </>}
+  </div>;
 }
 
-function CloudReports() {
+function CloudReports({ sourceControl }) {
   const contextData = useAppData();
 
   const benchmarkData = benchmarkSeries(contextData.benchmark || []);
@@ -142,12 +231,12 @@ function CloudReports() {
     : clients;
 
   const mismatchDistribution = [
-    { name: 'Clean Matches',   value: activeClients.reduce((s, c) => s + safeInt(c.clean_match_count), 0), color: C.ink },
-    { name: 'Timing Diff',     value: activeClients.reduce((s, c) => s + safeInt(c.timing_difference_count), 0), color: '#6B6348' },
+    { name: 'Clean Matches',   value: activeClients.reduce((s, c) => s + safeInt(c.clean_match_count), 0), color: 'var(--ws-success)' },
+    { name: 'Timing Diff',     value: activeClients.reduce((s, c) => s + safeInt(c.timing_difference_count), 0), color: 'var(--sculpture-ledger)' },
     { name: 'Missing in 2B',   value: activeClients.reduce((s, c) => s + safeInt(c.missing_in_2b_count), 0), color: C.red },
     { name: 'Amt Mismatch',    value: activeClients.reduce((s, c) => s + safeInt(c.amount_mismatch_count), 0), color: C.brass },
-    { name: 'Duplicate',       value: activeClients.reduce((s, c) => s + safeInt(c.duplicate_claim_count), 0), color: '#D44A1A' },
-    { name: 'Missing in Reg',  value: activeClients.reduce((s, c) => s + safeInt(c.missing_in_register_count), 0), color: '#4A3F2A' },
+    { name: 'Duplicate',       value: activeClients.reduce((s, c) => s + safeInt(c.duplicate_claim_count), 0), color: 'var(--ws-warning)' },
+    { name: 'Missing in Reg',  value: activeClients.reduce((s, c) => s + safeInt(c.missing_in_register_count), 0), color: 'var(--df-chart-unrated)' },
   ];
   const totalRows = mismatchDistribution.reduce((s, d) => s + d.value, 0);
 
@@ -175,14 +264,6 @@ function CloudReports() {
     amount_mismatch: safeInt(r.amount_mismatch),
     timing_diff: safeInt(r.timing_diff),
     duplicate: safeInt(r.duplicate),
-  }));
-
-  const trendChartData = trendData.map(r => ({
-    period: safeStr(r.filing_period),
-    mismatches: safeInt(r.mismatch_count),
-    itc: safeFloat(r.total_itc_at_risk),
-    critical: safeInt(r.critical_count),
-    high: safeInt(r.high_count),
   }));
 
   // ── PDF generation ──
@@ -228,27 +309,86 @@ function CloudReports() {
   }
 
   return (
-    <div className="space-y-6 font-sans">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-end border-b border-ink border-opacity-10 pb-4 gap-2">
-        <div>
-          <h1 className="page-title">Reports &amp; Analytics</h1>
-          <p className="body-secondary mt-1">
-            ITC exposure breakdowns, filing period trends, and audit report export.
+    <div className="ws-page ws-reports">
+      <WorkspaceHeader title="Reports & Analytics" description="Explore exposure, filing-period activity and audit exports for the selected client.">
+        {sourceControl}
+      </WorkspaceHeader>
+        {/* Audit Report Builder */}
+        <div className="ws-panel ws-panel-body ws-report-builder">
+          <div>
+            <h2 className="section-header mb-4">Audit Report Builder</h2>
+            <form onSubmit={handleGenerateReport} className="space-y-4 text-xs text-ink font-sans">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="report-client" className="label-caps">Client GSTIN Profile</label>
+                  <select id="report-client" value={selectedClient} onChange={(e) => setSelectedClient(e.target.value)}
+                    className="ws-field text-xs">
+                    <option value="">All Client Entities</option>
+                    {(Array.isArray(clients) ? clients : []).map(c => (
+                      <option key={safeStr(c.client_gstin)} value={safeStr(c.client_gstin)}>{safeStr(c.client_gstin)}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="report-type" className="label-caps">Audit Scope</label>
+                  <select id="report-type" value={reportType} onChange={(e) => { setReportType(e.target.value); setFeedback(null); }}
+                    className="ws-field text-xs">
+                    <option value="summary">Summary Risk Report</option>
+                    <option value="detailed">Detailed Mismatch Audit Log</option>
+                    <option value="compliance">Vendor Compliance Assessment</option>
+                    <option value="quality">Data Quality Defect List</option>
+                  </select>
+                </div>
+              </div>
+
+              {reportType === 'quality' && !demo && !qualityReady && (
+                quality.error || quality.coverage === 'local_only' ? <p role="alert">Data quality unavailable. PDF export is disabled.</p> :
+                  <p role="status">Checking data quality availability…</p>
+              )}
+              {demo && <p>Exports are disabled for demo data.</p>}
+              {/* Status feedback */}
+              {reportStatus === 'success' && (
+                <div className="flex items-center gap-2 bg-paper border border-brass border-opacity-60 px-3 py-2 text-xs text-brass font-sans">
+                  <span className="material-symbols-outlined text-sm">check_circle</span>
+                  PDF generated and downloaded successfully.
+                </div>
+              )}
+              {reportStatus === 'error' && (
+                <div className="df-notice flex items-center gap-2 px-3 py-2 text-xs font-sans" data-tone="error">
+                  <span className="material-symbols-outlined text-sm">error</span>
+                  Report generation failed: {reportError || 'Unknown error'}
+                </div>
+              )}
+              {reportStatus === 'generating' && (
+                <div className="flex items-center gap-2 bg-paper border border-ink border-opacity-20 px-3 py-2 text-xs text-ink-45 font-sans animate-pulse">
+                  <span className="material-symbols-outlined text-sm">hourglass_top</span>
+                  Building PDF…
+                </div>
+              )}
+
+              <div className="flex items-end gap-3 pt-1">
+                <button type="button"
+                  onClick={() => { setSelectedClient(''); setReportType('summary'); setFeedback(null); }}
+                  className="flex-1 border border-ink text-ink btn-outline-hover font-sans font-semibold text-xs py-2">
+                  Reset
+                </button>
+                <button type="submit" disabled={!exportAllowed || reportStatus === 'generating'}
+                  className="df-button ws-dark">
+                  <Download size={15} aria-hidden="true" />
+                  Generate PDF
+                </button>
+              </div>
+            </form>
+          </div>
+          <p className="text-[10px] text-ink-45 mt-4 border-t border-ink border-opacity-10 pt-3">
+            The PDF includes the selected report and client scope.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <span className="text-[10px] font-mono text-ink-45 uppercase">
-            {riskByClient.length} clients tracked
-          </span>
-        </div>
-      </div>
-
       {/* ── ROW 1: Risk by Client + Time Trend ── */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
 
         {/* Risk by Client — ranked bar */}
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col">
+        <div className="ws-panel p-4 flex flex-col">
           <div className="mb-3">
             <h2 className="section-header">ITC at Risk — by Client</h2>
             <p className="body-secondary mt-0.5">Total ITC exposure ranked by client entity (top 10)</p>
@@ -271,7 +411,7 @@ function CloudReports() {
               No data available
             </div>
           ) : (
-            <div className="flex-1 h-[260px]">
+            <div className="h-[15rem] w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={riskChartData} layout="vertical" margin={{ top: 0, right: 60, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={C.grid} horizontal={false} />
@@ -279,9 +419,9 @@ function CloudReports() {
                     tickFormatter={v => v >= 1e5 ? `${(v / 1e5).toFixed(1)}L` : v >= 1000 ? `${(v / 1000).toFixed(0)}K` : v} />
                   <YAxis type="category" dataKey="label" stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} width={50} />
                   <Tooltip content={<CustomTooltip currency />} />
-                  <Bar dataKey="total_itc_at_risk" name="ITC at Risk" radius={0} maxBarSize={16}>
+                  <Bar isAnimationActive={false} dataKey="total_itc_at_risk" name="ITC at Risk" radius={0} maxBarSize={16}>
                     {riskChartData.map((_, i) => (
-                      <Cell key={i} fill={i === 0 ? C.red : i < 3 ? C.brass : C.ink} fillOpacity={0.85 - i * 0.04} />
+                      <Cell key={i} fill={i === 0 ? C.brass : "var(--color-series)"} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -302,64 +442,19 @@ function CloudReports() {
           )}
         </div>
 
-        {/* Time Trend — area chart */}
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col">
-          <div className="mb-3">
-            <h2 className="section-header">ITC Exposure — Filing Period Trend</h2>
-            <p className="body-secondary mt-0.5">Month-over-month mismatch count and ITC at risk</p>
-          </div>
-          {analyticsLoading ? (
-            <div className="h-[260px] flex items-center justify-center text-ink-45 text-xs font-mono animate-pulse">
-              Loading trend data…
-            </div>
-          ) : analyticsError ? (
-            <div className="h-[260px] flex flex-col items-center justify-center p-4 border border-vermillion border-opacity-30 text-center font-sans">
-              <span className="material-symbols-outlined text-vermillion text-2xl mb-1">warning</span>
-              <p className="text-xs font-semibold text-vermillion mb-1">Failed to load trend data</p>
-              <p className="text-[11px] font-mono text-ink-70 mb-3 max-w-xs">{analyticsError}</p>
-              <button type="button" onClick={() => fetchAnalytics()} className="bg-brass text-ink px-3 py-1.5 text-xs font-semibold hover:bg-brass-hover">
-                Retry Query
-              </button>
-            </div>
-          ) : trendChartData.length === 0 ? (
-            <div className="h-[260px] flex items-center justify-center text-ink-45 text-xs font-mono">
-              No trend data available
-            </div>
-          ) : (
-            <div className="flex-1 h-[260px]">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={trendChartData} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="itcGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor={C.brass} stopOpacity={0.3} />
-                      <stop offset="95%" stopColor={C.brass} stopOpacity={0.03} />
-                    </linearGradient>
-                    <linearGradient id="mmGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%"  stopColor={C.red} stopOpacity={0.3} />
-                      <stop offset="95%" stopColor={C.red} stopOpacity={0.03} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
-                  <XAxis dataKey="period" stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} />
-                  <YAxis yAxisId="left" stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} axisLine={false}
-                    tickFormatter={v => v >= 1e5 ? `${(v / 1e5).toFixed(0)}L` : v >= 1000 ? `${(v / 1000).toFixed(0)}K` : v} />
-                  <YAxis yAxisId="right" orientation="right" stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} axisLine={false} />
-                  <Tooltip content={<CustomTooltip />} />
-                  <Legend wrapperStyle={{ fontSize: '9px', fontFamily: 'IBM Plex Sans' }} iconSize={8} />
-                  <Area yAxisId="left" type="monotone" dataKey="itc" name="ITC at Risk (₹)" stroke={C.brass} fill="url(#itcGrad)" strokeWidth={2} dot={false} />
-                  <Area yAxisId="right" type="monotone" dataKey="mismatches" name="Mismatches" stroke={C.red} fill="url(#mmGrad)" strokeWidth={1.5} dot={false} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
+        <section className="ws-panel">
+          <header className="ws-panel-heading"><div><h2>Exposure by filing period</h2><p className="ws-text">Time series of dated GSTR-2B filing periods</p></div></header>
+          {analyticsLoading ? <p role="status" className="ws-state">Loading trend data…</p> :
+            analyticsError ? <div className="ws-state" role="alert"><p>{analyticsError}</p><button type="button" onClick={fetchAnalytics} className="df-button df-button-secondary mt-2">Retry Query</button></div> :
+            <FilingExposureChart rows={trendData} />}
+        </section>
       </div>
 
       {/* ── ROW 2: Mismatch-type breakdown by client + Mismatch distribution ── */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
 
         {/* Mismatch-type breakdown stacked bar */}
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col">
+        <div className="ws-panel p-4 flex flex-col">
           <div className="mb-3">
             <h2 className="section-header">Mismatch Breakdown — by Client</h2>
             <p className="body-secondary mt-0.5">Which clients have the most Missing-in-2B vs Amount-mismatch</p>
@@ -369,18 +464,18 @@ function CloudReports() {
           ) : riskChartData.length === 0 ? (
             <div className="h-[260px] flex items-center justify-center text-ink-45 text-xs font-mono">No data</div>
           ) : (
-            <div className="flex-1 h-[260px]">
+            <div className="h-[15rem] w-full min-w-0">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={riskChartData} margin={{ top: 0, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
                   <XAxis dataKey="label" stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} />
                   <YAxis stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} axisLine={false} />
                   <Tooltip content={<CustomTooltip />} />
-                  <Legend wrapperStyle={{ fontSize: '9px', fontFamily: 'IBM Plex Sans' }} iconSize={8} />
-                  <Bar dataKey="missing_in_2b"   name="Missing in 2B"   stackId="a" fill={C.red}    maxBarSize={28} />
-                  <Bar dataKey="amount_mismatch" name="Amt Mismatch"    stackId="a" fill={C.brass}  maxBarSize={28} />
-                  <Bar dataKey="timing_diff"     name="Timing Diff"     stackId="a" fill="#6B6348"  maxBarSize={28} />
-                  <Bar dataKey="duplicate"       name="Duplicate"       stackId="a" fill="#4A3F2A"  maxBarSize={28} />
+                  <Legend wrapperStyle={{ fontSize: '9px', fontFamily: 'Manrope' }} iconSize={8} />
+                  <Bar isAnimationActive={false} dataKey="missing_in_2b"   name="Missing in 2B"   stackId="a" fill={C.red}    maxBarSize={28} />
+                  <Bar isAnimationActive={false} dataKey="amount_mismatch" name="Amt Mismatch"    stackId="a" fill={C.brass}  maxBarSize={28} />
+                  <Bar isAnimationActive={false} dataKey="timing_diff"     name="Timing Diff"     stackId="a" fill="var(--sculpture-ledger)"  maxBarSize={28} />
+                  <Bar isAnimationActive={false} dataKey="duplicate"       name="Duplicate"       stackId="a" fill="var(--df-chart-unrated)"  maxBarSize={28} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
@@ -388,22 +483,22 @@ function CloudReports() {
         </div>
 
         {/* Mismatch Distribution Donut */}
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col">
+        <div className="ws-panel p-4 flex flex-col">
           <div className="mb-3">
             <h2 className="section-header">Mismatch Distribution</h2>
             <p className="body-secondary mt-0.5">Structural distribution of all reconciled transaction records</p>
           </div>
           {totalRows > 0 ? (
             <>
-          <div className="flex-1 flex items-center justify-center h-[200px] relative">
+          <div className="flex items-center justify-center h-[13rem] relative">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
-                <Pie data={mismatchDistribution} cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={2} dataKey="value">
+                <Pie isAnimationActive={false} data={mismatchDistribution} cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={2} dataKey="value">
                   {mismatchDistribution.map((entry, index) => (
                     <Cell key={`cell-${index}`} fill={entry.color} fillOpacity={0.88} />
                   ))}
                 </Pie>
-                <Tooltip contentStyle={C.tooltip} formatter={(value) => [`${Number(value).toLocaleString()} rows`]} />
+                <Tooltip contentStyle={C.tooltip} labelStyle={C.tooltipText} itemStyle={C.tooltipText} formatter={(value) => [`${Number(value).toLocaleString()} rows`]} />
               </PieChart>
             </ResponsiveContainer>
             <div className="absolute flex flex-col items-center justify-center font-mono pointer-events-none">
@@ -425,8 +520,8 @@ function CloudReports() {
       </div>
 
       {/* ── ROW 3: Compute Performance ── */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col h-[300px]">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div className="ws-panel p-4 flex flex-col h-[300px]">
           <div className="mb-2">
             <h2 className="section-header">Compute Performance (Sync Latency)</h2>
             <p className="body-secondary mt-0.5 mb-2">Pandas CPU vs cuDF GPU processing times by dataset scale</p>
@@ -439,10 +534,10 @@ function CloudReports() {
                 <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
                 <XAxis dataKey="scale" stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} />
                 <YAxis stroke={C.ink} style={{ fontSize: '9px', fontFamily: 'IBM Plex Mono' }} tickLine={false} axisLine={false} />
-                <Tooltip contentStyle={C.tooltip} formatter={(v) => [`${safeFloat(v).toFixed(4)} s`]} />
-                <Legend wrapperStyle={{ fontSize: '9px', fontFamily: 'IBM Plex Sans' }} iconSize={8} />
-                <Bar dataKey="pandas" name="Pandas CPU" fill={C.ink} fillOpacity={0.65} />
-                <Bar dataKey="cudf"   name="cuDF GPU"   fill={C.brass} />
+                <Tooltip contentStyle={C.tooltip} labelStyle={C.tooltipText} itemStyle={C.tooltipText} formatter={(v) => [`${safeFloat(v).toFixed(4)} s`]} />
+                <Legend wrapperStyle={{ fontSize: '9px', fontFamily: 'Manrope' }} iconSize={8} />
+                <Bar isAnimationActive={false} dataKey="pandas" name="Pandas CPU" fill={C.ink} fillOpacity={0.65} />
+                <Bar isAnimationActive={false} dataKey="cudf"   name="cuDF GPU"   fill={C.brass} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -452,77 +547,7 @@ function CloudReports() {
           ) : <p>Benchmark unavailable.</p>}
         </div>
 
-        {/* Audit Report Builder */}
-        <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col justify-between">
-          <div>
-            <h2 className="section-header mb-4">Audit Report Builder</h2>
-            <form onSubmit={handleGenerateReport} className="space-y-4 text-xs text-ink font-sans">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="report-client" className="label-caps">Client GSTIN Profile</label>
-                  <select id="report-client" value={selectedClient} onChange={(e) => setSelectedClient(e.target.value)}
-                    className="bg-paper border border-ink border-opacity-35 px-3 py-2 text-xs text-ink focus:outline-none focus:border-brass">
-                    <option value="">All Client Entities</option>
-                    {(Array.isArray(clients) ? clients : []).map(c => (
-                      <option key={safeStr(c.client_gstin)} value={safeStr(c.client_gstin)}>{safeStr(c.client_gstin)}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <label htmlFor="report-type" className="label-caps">Audit Scope</label>
-                  <select id="report-type" value={reportType} onChange={(e) => { setReportType(e.target.value); setFeedback(null); }}
-                    className="bg-paper border border-ink border-opacity-35 px-3 py-2 text-xs text-ink focus:outline-none focus:border-brass">
-                    <option value="summary">Summary Risk Report</option>
-                    <option value="detailed">Detailed Mismatch Audit Log</option>
-                    <option value="compliance">Vendor Compliance Assessment</option>
-                    <option value="quality">Data Quality Defect List</option>
-                  </select>
-                </div>
-              </div>
 
-              {reportType === 'quality' && !demo && !qualityReady && (
-                quality.error || quality.coverage === 'local_only' ? <p role="alert">Data quality unavailable. PDF export is disabled.</p> :
-                  <p role="status">Checking data quality availability…</p>
-              )}
-              {demo && <p>Exports are disabled for demo data.</p>}
-              {/* Status feedback */}
-              {reportStatus === 'success' && (
-                <div className="flex items-center gap-2 bg-paper border border-brass border-opacity-60 px-3 py-2 text-xs text-brass font-sans">
-                  <span className="material-symbols-outlined text-sm">check_circle</span>
-                  PDF generated and downloaded successfully.
-                </div>
-              )}
-              {reportStatus === 'error' && (
-                <div className="flex items-center gap-2 bg-paper border border-red-700 border-opacity-60 px-3 py-2 text-xs text-red-700 font-sans">
-                  <span className="material-symbols-outlined text-sm">error</span>
-                  Report generation failed: {reportError || 'Unknown error'}
-                </div>
-              )}
-              {reportStatus === 'generating' && (
-                <div className="flex items-center gap-2 bg-paper border border-ink border-opacity-20 px-3 py-2 text-xs text-ink-45 font-sans animate-pulse">
-                  <span className="material-symbols-outlined text-sm">hourglass_top</span>
-                  Building PDF…
-                </div>
-              )}
-
-              <div className="flex items-end gap-3 pt-1">
-                <button type="button"
-                  onClick={() => { setSelectedClient(''); setReportType('summary'); setFeedback(null); }}
-                  className="flex-1 border border-ink text-ink btn-outline-hover font-sans font-semibold text-xs py-2">
-                  Reset
-                </button>
-                <button type="submit" disabled={!exportAllowed || reportStatus === 'generating'}
-                  className="flex-1 bg-brass text-ink font-sans font-semibold text-xs py-2 border border-brass disabled:opacity-60 hover:bg-brass-hover flex items-center justify-center gap-1.5">
-                  <span className="material-symbols-outlined text-sm">picture_as_pdf</span>
-                  Generate PDF
-                </button>
-              </div>
-            </form>
-          </div>
-          <p className="text-[10px] text-ink-45 mt-4 border-t border-ink border-opacity-10 pt-3">
-            The PDF includes the selected report and client scope.
-          </p>
-        </div>
       </div>
     </div>
   );

@@ -29,9 +29,9 @@ export default function AgentSandbox({ state, onState }) {
     setBusy(false);
   }
 
-  const button = 'border border-ink/40 px-3 py-2 text-sm font-semibold btn-outline-hover disabled:opacity-50';
+  const button = 'df-button df-button-secondary';
   return (
-    <aside aria-label="Synthetic demo controls" className="mb-4 border border-brass bg-paper p-3 space-y-2">
+    <aside aria-label="Synthetic demo controls" className="case-sandbox ws-panel mb-4 p-3 space-y-2">
       <p className="font-bold">SYNTHETIC DEMO · Scripted planner and simulated mailbox</p>
       {error && <p role="alert" className="text-vermillion">{error}</p>}
       {state && <>

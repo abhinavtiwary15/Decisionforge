@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { useAppData } from '../AppDataContext';
+import { WorkspaceHeader } from '../components/FinancialView';
 import { pageHash } from '../routes.mjs';
 
-const button = 'border border-ink/40 px-3 py-2 text-sm font-semibold btn-outline-hover disabled:opacity-50';
+const button = 'df-button df-button-secondary';
 
 export default function ImportExceptions() {
   const appData = useAppData();
@@ -21,23 +22,22 @@ export default function ImportExceptions() {
   }, [offset, waitingForSource, isDemo]);
 
   const current = !waitingForSource && result?.offset === offset ? result : null;
-  return <div className="space-y-4">
-    <header className="flex items-center justify-between gap-4">
-      <h1 className="page-title">Import exceptions</h1>
+  return <div className="ws-page ws-secondary ws-import-exceptions">
+    <WorkspaceHeader title="Import Exceptions" description="Inspect quarantined or failed imports and open the corresponding receipt.">
       <a href={pageHash('close')} className={button}>Back to close board</a>
-    </header>
+    </WorkspaceHeader>
     {isDemo ? (
-      <p role="status" className="body-secondary border border-ink/15 bg-paper p-4">Import exceptions are not available in demo mode.</p>
+      <p role="status" className="ws-panel ws-state">Import exceptions are not available in demo mode.</p>
     ) : <>
       {!current && <p role="status">Loading import exceptions…</p>}
       {current?.error && <p role="alert" className="text-vermillion">{current.error}</p>}
       {current?.data && <>
         {!current.data.data.length && <p>No import exceptions on this page.</p>}
-        <ul className="space-y-2">{current.data.data.map(item => <li key={item.import_id} className="border border-ink/20 bg-paper p-3">
-          <h2 className="font-semibold">{item.kind === 'pr' ? 'Purchase register' : 'GSTR-2B'} · {item.status}</h2>
-          <p>{item.client_gstin} · {item.filing_period || 'Unknown filing period'}</p>
+        <ul className="space-y-2">{current.data.data.map(item => <li key={item.import_id} className="ws-panel ws-panel-body ws-exception-item">
+          <div className="ws-actions"><h2 className="font-semibold">{item.kind === "pr" ? "Purchase register" : "GSTR-2B"}</h2><span className="ws-status" data-tone={item.status === "quarantined" ? "warning" : "critical"}>{item.status}</span></div>
+          <p className="ws-text ws-mono">{item.client_gstin} · {item.filing_period || "Unknown filing period"}</p>
           <p>{item.error || item.first_issue || 'See the import receipt for the checks and totals.'}</p>
-          <a className="underline" href={`#/upload/${item.client_gstin}/${item.import_id}`}>Review import receipt</a>
+          <a className="ws-link" href={`#/upload/${item.client_gstin}/${item.import_id}`}>Review import receipt</a>
         </li>)}</ul>
         {(offset > 0 || current.data.next_offset !== null) && <nav aria-label="Import exception pages" className="flex gap-2">
           <button className={button} type="button" disabled={!offset} onClick={() => setOffset(offset - 25)}>Previous</button>

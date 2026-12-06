@@ -1,4 +1,4 @@
-const assert = require('node:assert/strict');
+﻿const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -30,6 +30,9 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   const requests = [];
   let oldRequestClosed = false;
   let reconciliationOutage = false;
+  let clientsUnavailable = false;
+  let vendors = [];
+  let vendorsDelayed = false;
   let caseRecord = null;
   const qualityId = 'f'.repeat(64);
   const duplicateId = 'd'.repeat(64);
@@ -41,7 +44,13 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   app.get('/api/session', (req, res) => req.get('Authorization') === 'Bearer browser-test-token'
     ? res.json({ tenant: 'browser-test', imports_enabled: true, clients: [client, empty] }) : res.status(401).json({ error: 'Access denied.' }));
   app.get('/api/health', (_, res) => res.json({ status: 'ok' }));
-  app.get('/api/clients', (_, res) => res.json([client, empty].map(client_gstin => ({ client_gstin }))));
+  app.get('/api/clients', (_, res) => clientsUnavailable
+    ? res.status(503).json({ error: 'Fixture clients unavailable.' })
+    : res.json([client, empty].map(client_gstin => ({ client_gstin }))));
+  app.get('/api/vendor-summary', async (_, res) => {
+    if (vendorsDelayed) await delay(1200);
+    res.json(vendors);
+  });
   app.get('/api/benchmark', (_, res) => res.json([]));
   app.get('/api/data-quality', (req, res) => req.query.client_gstin === empty
     ? res.status(503).json({ error: 'Fixture quality unavailable' }) : res.json([qualityInvoice]));
@@ -272,30 +281,45 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   await visible('Mismatch Detection & Review');
   console.log('Browser invoice hash survived reload and Back. Clipboard reported rejection, then success after resolution.');
 
-  assert.equal(await page.$('dialog'), null);
-  const settings = await page.waitForSelector('nav button[title="Settings"]');
+  const settingsDialog = 'dialog[aria-labelledby="settings-title"]';
+  assert.equal(await page.$(settingsDialog), null);
+  const settings = await page.waitForSelector('button[aria-label="Settings"]');
   await settings.focus();
   await page.keyboard.press('Enter');
-  await page.waitForSelector('dialog[open]');
+  await page.waitForSelector(settingsDialog + '[open]');
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Close settings');
   await page.keyboard.press('Tab');
   assert.ok(await page.evaluate(() => document.activeElement.closest('dialog') !== null));
-  const buttonContrast = () => page.$eval('dialog button.bg-brass', button => {
+  const saveButton = settingsDialog + ' button.df-button-primary';
+  const buttonContrast = () => page.$eval(saveButton, button => {
     function luminance(color) {
       const values = color.match(/[\d.]+/g).slice(0, 3).map(Number).map(value => value / 255)
         .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
       return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722;
     }
     const style = getComputedStyle(button);
-    return (luminance(style.backgroundColor) + 0.05) / (luminance(style.color) + 0.05);
+    const shades = [luminance(style.backgroundColor), luminance(style.color)];
+    return (Math.max(...shades) + 0.05) / (Math.min(...shades) + 0.05);
   });
   const contrast = await buttonContrast();
-  await page.hover('dialog button.bg-brass');
+  await page.hover(saveButton);
   const hoverContrast = await buttonContrast();
   assert.ok(contrast >= 4.5 && hoverContrast >= 4.5);
+  await page.click(saveButton);
+  await visible('Enter a preparer name before saving');
+  await page.type('input[aria-label="Preparer name"]', 'Fixture preparer');
+  await page.click(saveButton);
+  await visible('Saved successfully');
+  await button('Clients');
+  await visible('Registered Client Entities (2)');
+  assert.ok(await page.$eval(settingsDialog + ' tbody', table => table.textContent.includes('₹')));
+  await page.type('#settings-client-gstin', 'ABC');
+  await button('Register Client Entity');
+  await visible('GSTIN must be exactly 15 characters');
   await page.keyboard.press('Escape');
-  await page.waitForSelector('dialog', { hidden: true });
+  await page.waitForSelector(settingsDialog, { hidden: true });
   assert.equal(await page.evaluate(() => document.activeElement.title), 'Settings');
+  assert.equal(await page.$eval('.df-preparer-name', el => el.textContent), 'Fixture preparer');
   console.log('Browser dialog closed on Escape, restored focus, and used contrast', contrast.toFixed(2), 'hover', hoverContrast.toFixed(2));
 
   await page.evaluate(() => { location.hash = '#/reports'; });
@@ -320,6 +344,15 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   const clientLabel = await page.$eval('main select', element => [...element.labels].map(label => label.textContent.trim()).join(' '));
   console.log('Dashboard Client accessible label:', JSON.stringify(clientLabel));
   assert.equal(clientLabel.replace(/:$/, ''), 'Client');
+  const localTrend = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/analytics/trend' && url.searchParams.get('source') === 'local' && response.ok();
+  });
+  await page.select('#dashboard-client', client);
+  await page.select('.ws-dashboard-toolbar label select', 'local');
+  await localTrend;
+  await page.waitForFunction(() => document.querySelector('#dashboard-client').value === '');
+  await page.select('.ws-dashboard-toolbar label select', 'bigquery');
   await page.evaluate(() => { location.hash = '#/risk'; });
   await visible('with exposure in 50 loaded records');
   const drilldown = await page.waitForSelector('button[data-invoice-drilldown]');
@@ -339,7 +372,8 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   assert.equal(await page.evaluate(() => document.body.innerText.includes('No high-exposure invoices found.')), false);
   await page.evaluate(() => { location.hash = '#/close'; });
   await visible('Missing GSTR-2B statement');
-  await visible('Period ITC at risk unavailable');
+  await page.waitForFunction(() => [...document.querySelectorAll('.ws-period-facts dt')].some(label =>
+    label.textContent === 'Period ITC at risk' && label.nextElementSibling?.textContent === 'unavailable'));
   await button('Edit assignment');
   await page.waitForFunction(() => document.querySelector('select[name="owner_user_id"]')?.value === 'associate');
   await button('Cancel');
@@ -379,6 +413,33 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   await page.waitForFunction(reconciliation => location.hash === '#/invoice/' + reconciliation, {}, id);
   console.log('Chrome displayed archived duplicate evidence and navigated to the retained claim.');
   assert.doesNotMatch(await fs.readFile('src/components/ErrorBoundary.jsx', 'utf8'), /className="ml-64 /);
+  const menuSelector = 'button[aria-controls="workspace-navigation"]';
+  for (const width of [820, 390]) {
+    await page.setViewport({ width, height: 844 });
+    const menu = await page.waitForSelector(menuSelector, { visible: true });
+    assert.equal(await menu.evaluate(el => el.getAttribute('aria-expanded')), 'false');
+    assert.equal(await page.$eval('#workspace-navigation button', button => {
+      button.focus();
+      return document.activeElement === button;
+    }), false);
+    await menu.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('#workspace-navigation[open]');
+    assert.equal(await menu.evaluate(el => el.getAttribute('aria-expanded')), 'true');
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), 'Close navigation');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineStyle), 'solid');
+    await page.keyboard.press('Tab');
+    assert.ok(await page.evaluate(() => document.activeElement.closest('#workspace-navigation') !== null));
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(selector => document.activeElement.matches(selector) &&
+      document.activeElement.getAttribute('aria-expanded') === 'false', {}, menuSelector);
+  }
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#workspace-navigation[open]');
+  await button('Run Mismatch Review');
+  await page.waitForFunction(() => location.hash === '#/mismatch');
+  await page.waitForFunction(selector => document.activeElement.matches(selector), {}, menuSelector);
+  console.log('Chrome drawer and focus restoration verified at tablet and mobile widths.');
   await page.setViewport({ width: 390, height: 844 });
   for (const route of ['dashboard', 'close', 'quarantine', 'risk', 'ledger', 'mismatch', 'vendor', 'upload', 'reports', 'invoice/' + id]) {
     await page.evaluate(r => { location.hash = '#/' + r; }, route);
@@ -398,6 +459,27 @@ test('G01–G04 H08 browser scoping, pagination, hash history, dialog, clipboard
   }
   await page.setViewport({ width: 1280, height: 900 });
   console.log('Chrome 390px mobile viewport passed with zero horizontal overflow across all main routes.');
+  vendorsDelayed = true;
+  await page.evaluate(() => { location.hash = '#/vendor'; });
+  const skeleton = await page.waitForSelector('.df-skeleton', { visible: true });
+  assert.equal(await skeleton.evaluate(el => getComputedStyle(el).animationName), 'df-skeleton-pulse');
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  assert.equal(await skeleton.evaluate(el => getComputedStyle(el).animationName), 'none');
+  await visible('No suppliers found matching the criteria.');
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await page.waitForSelector('#dashboard-client');
+  vendorsDelayed = false;
+  vendors = { invalid: true };
+  await page.evaluate(() => { location.hash = '#/vendor'; });
+  await visible('This page couldn’t load');
+  vendors = [];
+  await button('Retry');
+  await visible('Vendor Compliance Registry');
+  await page.waitForFunction(() => !document.querySelector('.df-recovery'));
+  clientsUnavailable = true;
+  await page.reload();
+  await visible('Live data unavailable. Fixture clients unavailable.');
+  assert.equal(await page.$eval('.df-topbar .df-status', el => el.textContent), 'Data unavailable');
   assert.deepEqual(errors, []);
   await page.goto(url + '?client=fixture#/intake/' + 'x'.repeat(43));
   await visible('Submit GST documents');
@@ -616,6 +698,11 @@ test('Phase B open mode without BigQuery seeds real data on every screen with ze
   await visible('Public demo. Synthetic data only. Do not upload real client records.');
   await visible('GST Reconciliation Console');
   await visible('All Clients (22)');
+  await visible('No GSTR-2B record');
+  await page.waitForSelector('.ws-unfiled');
+  await page.waitForSelector('.ws-dashboard .recharts-surface');
+  assert.ok(!(await page.$eval('#overview-trend', element => element.closest('section').querySelector('svg').textContent)).includes('No GSTR-2B record'));
+  assert.deepEqual(await page.$eval('.ws-dashboard-toolbar label select', select => Array.from(select.options, option => option.value)), ['local']);
 
   // Risk Analysis
   await page.evaluate(() => { location.hash = '#/risk'; });
@@ -660,6 +747,7 @@ test('Phase B open mode without BigQuery seeds real data on every screen with ze
   // Upload screen
   await page.evaluate(() => { location.hash = '#/upload'; });
   await visible('Import Purchase Register or GSTR-2B');
+  await visible('up to 1 MiB');
 
   // Open an existing close-board invoice case cleanly
   const board = await (await fetch(origin + '/api/close-periods')).json();
@@ -667,6 +755,19 @@ test('Phase B open mode without BigQuery seeds real data on every screen with ze
   assert.ok(targetCase);
   await page.evaluate(id => { location.hash = '#/invoice/' + id; }, targetCase.reconciliation_id);
   await visible('Prepare vendor outreach for approval');
+
+  // Reset from the redesigned shell and verify the seeded dashboard returns.
+  await page.evaluate(() => { location.hash = '#/dashboard'; });
+  await visible('All Clients (22)');
+  const reset = page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/demo/reset' && response.request().method() === 'POST');
+  const reloaded = page.waitForNavigation({ waitUntil: 'domcontentloaded' });
+  await page.locator('[aria-label="Open demo banner"] button').click();
+  assert.equal((await reset).status(), 200);
+  await reloaded;
+  await visible('Public demo. Synthetic data only. Do not upload real client records.');
+  await visible('All Clients (22)');
+  assert.equal(await page.$('input[type=password]'), null);
 
   assert.deepEqual(badResponses, [], `Unexpected HTTP >= 400 responses: ${badResponses.join(', ')}`);
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { brand } from '../brand.mjs';
 
 const documentName = { pr: 'Purchase register', gstr2b: 'GSTR-2B statement' };
 const button = 'border border-ink/40 px-3 py-2 font-semibold btn-outline-hover disabled:opacity-50';
@@ -36,8 +37,8 @@ export default function ClientIntake({ token }) {
 
   return (
     <main className="mx-auto max-w-2xl p-5 md:p-10 space-y-4">
-      <p className="text-sm font-semibold">DecisionForge</p>
-      <h1 className="font-fraunces text-3xl font-bold">Submit GST documents</h1>
+      <p className="text-sm font-semibold">{brand.name}</p>
+      <h1 className="font-display text-3xl font-bold">Submit GST documents</h1>
       {!state && !error && <p role="status">Checking upload link…</p>}
       {error && <p role="alert" className="border border-vermillion p-3 text-vermillion">{error}</p>}
       {state && <>

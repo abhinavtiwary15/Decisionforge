@@ -1,223 +1,151 @@
+import { ArrowRight } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { benchmarkSeries } from '../benchmark.mjs';
-import React, { useState, useEffect } from 'react';
 import { api, safeStr, safeFloat } from '../api';
 import { useScopedData } from '../useScopedData';
 import { useAppData } from '../AppDataContext';
 import { SkeletonCard } from '../components/Skeleton';
+import { formatCount, formatINR, RiskLabel, WorkspaceHeader } from '../components/FinancialView';
+
+const compact = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFractionDigits: 1 });
+const tick = { fill: 'var(--ws-muted)', fontSize: 10 };
+const severity = [
+  ['CRITICAL', 'Critical', 'var(--ws-critical)'],
+  ['HIGH', 'High', 'var(--df-chart-high)'],
+  ['MEDIUM', 'Medium', 'var(--color-series)'],
+  ['LOW', 'Low', 'var(--df-chart-low)'],
+  ['NONE', 'None', 'var(--df-chart-clear)'],
+];
+
+function ExposureTooltip({ active, payload }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  return <div className="ws-chart-tip"><strong>{row.gstin}</strong>ITC at risk · {formatINR(row.exposure)}</div>;
+}
 
 export default function RiskAnalysis({ setCurrentPage, setSelectedInvoice }) {
-  const contextData = useAppData();
+  const context = useAppData();
+  const preferredSource = context.bigqueryAvailable ? undefined : 'local';
+  const recon = useScopedData(preferredSource || 'default', signal => api.getReconciliation({ limit: 100, source: preferredSource }, signal));
+  const records = recon.data?.data || [];
+  const rankedClients = [...(context.clients || [])].sort((a, b) => safeFloat(b.total_itc_at_risk) - safeFloat(a.total_itc_at_risk));
+  const exposureRecords = records.filter(item => safeFloat(item.itc_at_risk) > 0).sort((a, b) => safeFloat(b.itc_at_risk) - safeFloat(a.itc_at_risk));
+  const benchmark = benchmarkSeries(context.benchmark || []).at(-1);
+  const topClients = rankedClients.filter(client => safeFloat(client.total_itc_at_risk) > 0).slice(0, 5).map(client => ({
+    gstin: safeStr(client.client_gstin), exposure: safeFloat(client.total_itc_at_risk),
+  }));
+  const distribution = severity.map(([risk, label, color]) => ({ label, color, count: records.filter(row => row.risk_label === risk).length }));
+  const unclassified = records.length - distribution.reduce((sum, item) => sum + item.count, 0);
+  if (unclassified) distribution.push({ label: 'Unrated', color: 'var(--df-chart-unrated)', count: unclassified });
 
-  const clients = contextData.clients || [];
-  const benchmarkData = contextData.benchmark || [];
-  const preferredSource = contextData.bigqueryAvailable ? undefined : 'local';
-  const recon = useScopedData(JSON.stringify(['risk-overview', preferredSource]),
-    signal => api.getReconciliation({ limit: 100, source: preferredSource }, signal));
-  const reconciliationData = recon.data?.data || [];
-  const loading = !contextData.prefetchDone || recon.loading;
-  const fetchErrors = [recon.error].filter(Boolean);
-
-  const sortedClients = [...(Array.isArray(clients) ? clients : [])]
-    .sort((a, b) => safeFloat(b.total_itc_at_risk) - safeFloat(a.total_itc_at_risk));
-
-  const sortedReconData = [...reconciliationData]
-    .filter(item => safeFloat(item.itc_at_risk) > 0)
-    .sort((a, b) => safeFloat(b.itc_at_risk) - safeFloat(a.itc_at_risk));
-
-  const benchmark = benchmarkSeries(benchmarkData).at(-1);
-  const pandasTimeFormatted = benchmark?.pandas.toFixed(2);
-  const cudfTimeFormatted = benchmark?.cudf.toFixed(2);
-  const speedup = benchmark && (benchmark.pandas / benchmark.cudf).toFixed(2);
-
-  if (loading) {
-    return (
-      <div className="space-y-6 font-sans">
-        <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
-          <div>
-            <h1 className="page-title opacity-25">Risk &amp; ITC Analysis Console</h1>
-            <p className="body-secondary mt-1">Institutional-grade risk assessment of Input Tax Credit exposures...</p>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-8"><SkeletonCard height={450} /></div>
-          <div className="lg:col-span-4"><SkeletonCard height={450} /></div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-6 font-sans">
-      <div className="flex justify-between items-end border-b border-ink border-opacity-10 pb-4">
-        <div>
-          <h1 className="page-title">Risk &amp; ITC Analysis Console</h1>
-          <p className="body-secondary mt-1">
-            Institutional-grade risk assessment of Input Tax Credit exposures across clients and vendors.
-          </p>
-        </div>
-        <button onClick={() => setCurrentPage('mismatch')}
-          className="bg-brass text-ink hover:bg-brass-hover font-sans font-semibold text-xs px-4 py-2 border border-brass">
-          GENERATE RISK REPORT
-        </button>
-      </div>
-
-      {fetchErrors.length > 0 && (
-        <div className="bg-paper border border-vermillion border-opacity-40 p-3">
-          {fetchErrors.map((e, i) => (
-            <p key={i} className="text-[11px] font-mono text-vermillion">{e}</p>
-          ))}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Ranked Client List */}
-        <div className="lg:col-span-8 bg-paper p-4 border border-ink border-opacity-15 flex flex-col min-h-[450px]">
-          <div className="mb-4">
-            <h2 className="section-header">Ranked Client ITC Exposure</h2>
-            <p className="body-secondary mt-1">Clients sorted by aggregate Input Tax Credit at risk</p>
-          </div>
-          
-          <div className="flex-1 w-full overflow-x-auto">
-            {contextData.sourceError ? <p role="alert" className="p-4 text-vermillion">Client risk data unavailable.</p> :
-              sortedClients.length > 0 ? (
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="tbl-header">
-                    <th className="p-3 text-[10px] uppercase font-bold tracking-wider w-16">Rank</th>
-                    <th className="p-3 text-[10px] uppercase font-bold tracking-wider">Client GSTIN</th>
-                    <th className="p-3 text-[10px] uppercase font-bold tracking-wider text-right w-44">ITC at Risk</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedClients.map((client, index) => {
-                    const atRisk = safeFloat(client.total_itc_at_risk);
-                    const gstin = safeStr(client.client_gstin);
-                    
-                    return (
-                      <tr key={gstin} className="border-b border-ink border-opacity-10 row-hover transition-colors">
-                        <td className="p-3 font-mono text-xs text-ink-55 tabular-nums">#{index + 1}</td>
-                        <td className="p-3 font-mono text-xs text-ink font-semibold">{gstin}</td>
-                        <td className="p-3 text-right font-mono text-xs font-bold text-ink tabular-nums">
-                          ₹{atRisk.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            ) : (
-              <div className="flex items-center justify-center h-48">
-                <p className="text-xs text-ink-50 italic">No client risk data available.</p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Side panels */}
-        <div className="lg:col-span-4 flex flex-col gap-6">
-          {/* Top Exposures */}
-          <div className="bg-paper p-4 border border-ink border-opacity-15 flex flex-col justify-between">
-            <div>
-              <div className="flex justify-between items-baseline mb-2">
-                <h2 className="section-header">Top Invoice Exposures</h2>
-                <span className="font-mono text-[10px] text-ink-65 font-bold">
-                  {!recon.error && `${sortedReconData.length} with exposure in ${reconciliationData.length} loaded records`}
-                </span>
-              </div>
-              <div className="space-y-2.5 my-2">
-                {(Array.isArray(sortedReconData) ? sortedReconData : []).slice(0, 7).map((item) => {
-                  const invNum    = safeStr(item.invoice_number);
-                  const vendName  = safeStr(item.vendor_name) || 'Unknown Vendor';
-                  const risk      = safeStr(item.risk_label);
-                  const atRisk    = safeFloat(item.itc_at_risk);
-                  return (
-                    <button type="button" data-invoice-drilldown key={item.reconciliation_id}
-                      onClick={() => { setSelectedInvoice({ reconciliation_id: item.reconciliation_id }); setCurrentPage('invoice'); }}
-                      className="flex w-full text-left justify-between items-center pb-2 border-b border-ink border-opacity-10 card-hover p-1 transition-colors">
-                      <div className="overflow-hidden">
-                        <p className="font-mono text-xs font-semibold text-ink">{invNum}</p>
-                        <p className="text-[10px] text-ink-55 truncate max-w-[170px]">{vendName}</p>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-mono text-xs font-bold text-vermillion tabular-nums">
-                          ₹{atRisk.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
-                        </p>
-                        <span className="text-[9px] uppercase font-sans font-bold text-vermillion bg-vermillion-10 px-1">
-                          {risk}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-                {recon.error ? <p role="alert" className="text-vermillion">Invoice exposures unavailable.</p> : sortedReconData.length === 0 && (
-                  <p className="text-xs text-ink-50 italic py-4 text-center">No high-exposure invoices found.</p>
-                )}
-              </div>
+  return <div className="ws-page ws-risk">
+    <WorkspaceHeader title="Risk & ITC Analysis Console" description="Compare client exposure, review risk severity and drill into high-exposure invoices.">
+      <button type="button" className="df-button df-button-secondary" onClick={() => setCurrentPage('reports')}>Open reports</button>
+      <button type="button" className="df-button ws-dark" onClick={() => setCurrentPage('mismatch')}>Review risk exceptions <ArrowRight size={15} aria-hidden="true" /></button>
+    </WorkspaceHeader>
+    <dl className="ws-mini-strip" aria-label="Risk summary">
+      <div><dt>Total client ITC at risk</dt><dd>{context.prefetchDone && !context.sourceError && rankedClients.length
+        ? formatINR(rankedClients.reduce((sum, client) => sum + safeFloat(client.total_itc_at_risk), 0)) : '—'}</dd></div>
+      <div><dt>Clients with exposure</dt><dd>{context.prefetchDone && !context.sourceError ? formatCount(rankedClients.filter(client => safeFloat(client.total_itc_at_risk) > 0).length) : '—'}</dd></div>
+      <div><dt>Source</dt><dd className="ws-source-summary">{context.source === 'demo' ? 'Synthetic fixtures' : preferredSource === 'local' ? 'Imported locally' : 'BigQuery (cloud)'}</dd></div>
+    </dl>
+    <div className="ws-overview-grid">
+      <section className="ws-panel">
+        <header className="ws-panel-heading"><div><h2>Client exposure concentration</h2><p className="ws-text">Top five clients by ITC at risk</p></div></header>
+        {!context.prefetchDone ? <div className="ws-panel-body"><SkeletonCard height={210} /></div> :
+          context.sourceError ? <p className="ws-state" role="alert">Client risk data unavailable.</p> :
+          !topClients.length ? <p className="ws-state">No positive client exposure to chart.</p> :
+          <div className="ws-panel-body ws-risk-chart">
+            <div className="ws-chart">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={topClients} layout="vertical" margin={{ top: 0, right: 16, left: 0, bottom: 0 }} barCategoryGap="37%">
+                  <CartesianGrid horizontal={false} stroke="var(--ws-rule)" />
+                  <XAxis type="number" domain={[0, 'auto']} tickFormatter={value => '₹' + compact.format(value)} tick={tick} tickLine={false} axisLine={false} />
+                  <YAxis type="category" dataKey="gstin" tick={tick} width={108} tickLine={false} axisLine={false} />
+                  <Tooltip content={<ExposureTooltip />} cursor={{ fill: 'var(--df-chart-cursor)' }} />
+                  <Bar dataKey="exposure" fill="var(--color-series)" isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
-            <button type="button" onClick={() => setCurrentPage('ledger')}
-              className="w-full mt-3 border border-ink border-opacity-50 text-ink btn-outline-hover py-2 font-sans text-xs font-semibold">
-              VIEW ALL MATCHES
-            </button>
-          </div>
-
-          {/* GPU Benchmark stat */}
-          <div className="bg-paper p-4 border border-ink border-opacity-15 border-t-2 border-t-brass">
-            <div className="flex justify-between items-start mb-2">
-              <div>
-                <h2 className="section-header">Engine Acceleration</h2>
-                <p className="body-secondary mt-1">NVIDIA cuDF Ledger Sync Benchmark</p>
+          </div>}
+      </section>
+      <section className="ws-panel">
+        <header className="ws-panel-heading"><div><h2>Risk severity</h2><p className="ws-text">Distribution within the {formatCount(records.length)} loaded ledger records</p></div></header>
+        {recon.loading ? <p className="ws-state" role="status">Loading risk labels…</p> :
+          recon.error ? <p className="ws-state" role="alert">Risk severity unavailable.</p> :
+          !records.length ? <p className="ws-state">No records to classify.</p> : <>
+            <div className="ws-panel-body">
+              <div className="ws-chart ws-severity-chart">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={distribution} barCategoryGap="35%" margin={{ top: 7, right: 5, left: 0, bottom: 0 }}>
+                    <CartesianGrid vertical={false} stroke="var(--ws-rule)" />
+                    <XAxis dataKey="label" tick={tick} tickLine={false} axisLine={false} />
+                    <YAxis allowDecimals={false} width={25} tick={tick} tickLine={false} axisLine={false} />
+                    <Tooltip formatter={value => [formatCount(value), 'Invoices']} contentStyle={{ background: 'var(--df-chart-tip)', border: 0, color: 'var(--df-chart-tip-ink)', fontSize: 12 }} labelStyle={{ color: 'var(--df-chart-tip-ink)' }} itemStyle={{ color: 'var(--df-chart-tip-ink)' }} />
+                    <Bar dataKey="count" isAnimationActive={false}>{distribution.map(item => <Cell key={item.label} fill={item.color} />)}</Bar>
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
-              <span className="bg-ink/[0.06] text-ink-65 font-mono font-bold text-[10px] px-2 py-0.5 border border-ink border-opacity-20 uppercase">
-                Offline Benchmark Study
-              </span>
+              <div className="ws-chart-key">{distribution.map(item => <span key={item.label}><i aria-hidden="true" style={{ '--swatch': item.color }} />{item.label} {formatCount(item.count)}</span>)}</div>
             </div>
-            {benchmark ? <div className="mt-4 space-y-3">
-              <div className="flex justify-between items-baseline border-b border-ink border-opacity-10 pb-2">
-                <span className="text-xs text-ink-65">Sync Latency ({benchmark.scale})</span>
-                <span className="font-mono text-xs font-bold text-ink tabular-nums">{cudfTimeFormatted}s <span className="text-[10px] font-normal text-ink-55">(cuDF GPU)</span></span>
-              </div>
-              <div className="flex justify-between items-baseline border-b border-ink border-opacity-10 pb-2">
-                <span className="text-xs text-ink-65">CPU Standard Latency</span>
-                <span className="font-mono text-xs font-bold text-ink text-ink-60 tabular-nums">{pandasTimeFormatted}s <span className="text-[10px] font-normal">(Pandas CPU)</span></span>
-              </div>
-              <div className="pt-1 flex items-center justify-between">
-                <span className="text-xs font-sans font-semibold text-ink">Benchmark Speedup Factor</span>
-                <span className="font-mono text-base font-bold text-brass tabular-nums">{speedup}x</span>
-              </div>
-            </div> : <p>Benchmark unavailable.</p>}
-            {benchmark?.unverified && <p className="text-xs">Unverified provenance · benchmark_results.csv</p>}
-
-          </div>
-        </div>
-      </div>
-
-      {/* Risk Rules Panel */}
-      <div className="bg-paper p-4 border border-ink border-opacity-15">
-        <h2 className="section-header mb-3">Reconciliation Risk Scoring Protocol</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs font-sans text-ink">
-          <div className="p-3 border border-ink border-opacity-10 bg-paper">
-            <span className="bg-vermillion text-paper font-mono font-bold px-1 text-[9px] uppercase tracking-wider">Critical Risk</span>
-            <p className="mt-2 font-medium">ITC At Risk &gt; ₹50,000</p>
-            <p className="mt-1 text-ink-60 text-[11px]">
-              Missing invoices in GSTR-2B filings with a claimed credit exceeding ₹50,000. Triggers immediate automated notice draft.
-            </p>
-          </div>
-          <div className="p-3 border border-ink border-opacity-10 bg-paper">
-            <span className="bg-vermillion-20 text-vermillion font-mono font-bold px-1 text-[9px] uppercase tracking-wider">High Risk</span>
-            <p className="mt-2 font-medium">ITC At Risk &gt; ₹25,000</p>
-            <p className="mt-1 text-ink-60 text-[11px]">
-              Missing invoices with claimed ITC up to ₹50,000, or amount mismatches with gross claimed ITC above ₹25,000.
-            </p>
-          </div>
-          <div className="p-3 border border-ink border-opacity-10 bg-paper">
-            <span className="bg-brass text-ink font-mono font-bold px-1 text-[9px] uppercase tracking-wider">Medium / Low Risk</span>
-            <p className="mt-2 font-medium">Discrepancy ≤ ₹25,000</p>
-            <p className="mt-1 text-ink-60 text-[11px]">
-              Medium covers duplicate claims and amount mismatches with gross claimed ITC up to ₹25,000. Low covers timing differences of any gap and invoices missing in the Purchase Register.
-            </p>
-          </div>
-        </div>
+          </>}
+      </section>
+    </div>
+    <div className="ws-overview-grid">
+      <section className="ws-panel">
+        <header className="ws-panel-heading"><div><h2>Ranked Client ITC Exposure</h2><p className="ws-text">Total authorized client exposure</p></div></header>
+        {context.sourceError ? <p className="ws-state" role="alert">Client risk data unavailable.</p> :
+          !context.prefetchDone ? <p className="ws-state" role="status">Loading client risk data…</p> :
+          !rankedClients.length ? <p className="ws-state">No client risk data available.</p> :
+          <div className="ws-table-wrap" tabIndex={0} role="region" aria-label="Ranked client ITC exposure">
+            <table className="ws-table">
+              <thead><tr><th scope="col">Rank</th><th scope="col">Client GSTIN</th><th scope="col" className="ws-number">ITC at risk</th></tr></thead>
+              <tbody>{rankedClients.map((client, index) => <tr key={client.client_gstin}>
+                <td className="ws-mono">{formatCount(index + 1)}</td><th scope="row" className="ws-table-id">{safeStr(client.client_gstin)}</th>
+                <td className="ws-number">{formatINR(client.total_itc_at_risk)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+      </section>
+      <div className="ws-page">
+        <section className="ws-panel">
+          <header className="ws-panel-heading"><div><h2>Top invoice exposures</h2>
+            <p className="ws-text">{!recon.error && !recon.loading && formatCount(exposureRecords.length) + ' with exposure in ' + formatCount(records.length) + ' loaded records'}</p></div></header>
+          {recon.error ? <p className="ws-state" role="alert">Invoice exposures unavailable.</p> :
+            recon.loading ? <p className="ws-state" role="status">Loading invoice exposure…</p> :
+            !exposureRecords.length ? <p className="ws-state">No high-exposure invoices found.</p> :
+            <ul className="ws-inline-list">{exposureRecords.slice(0, 7).map(item => <li key={item.reconciliation_id}>
+              <button type="button" className="ws-invoice-item" data-invoice-drilldown onClick={() => {
+                setSelectedInvoice({ reconciliation_id: item.reconciliation_id });
+                setCurrentPage('invoice');
+              }}>
+                <span><strong className="ws-mono">{safeStr(item.invoice_number)}</strong><small>{safeStr(item.vendor_name) || 'Supplier unavailable'}</small></span>
+                <span className="ws-risk-value"><span className="ws-number">{formatINR(item.itc_at_risk)}</span><RiskLabel risk={item.risk_label} /></span>
+                <ArrowRight size={15} aria-hidden="true" />
+              </button>
+            </li>)}</ul>}
+          <div className="ws-panel-footer"><button type="button" className="ws-link" onClick={() => setCurrentPage('ledger')}>Open reconciliation ledger <ArrowRight size={14} aria-hidden="true" /></button></div>
+        </section>
+        <section className="ws-panel">
+          <header className="ws-panel-heading"><div><h2>Risk scoring rules</h2><p className="ws-text">How reconciliation labels are assigned</p></div></header>
+          <dl className="ws-panel-body ws-risk-rules">
+            <div><dt>Critical Risk</dt><dd>Missing in GSTR-2B with claimed ITC above ₹50,000.</dd></div>
+            <div><dt>High Risk</dt><dd>Other invoices missing in GSTR-2B, or amount mismatches with gross claimed ITC above ₹25,000.</dd></div>
+            <div><dt>Medium / Low Risk</dt><dd>Medium covers duplicate claims and remaining amount mismatches. Low covers timing differences and invoices missing in the register.</dd></div>
+          </dl>
+        </section>
+        <section className="ws-panel">
+          <header className="ws-panel-heading"><div><h2>Engine acceleration</h2><p className="ws-text">Offline NVIDIA cuDF ledger sync benchmark</p></div></header>
+          {benchmark ? <div className="ws-panel-body">
+            <dl className="ws-facts">
+              <div><dt>cuDF GPU · {benchmark.scale}</dt><dd className="ws-mono">{benchmark.cudf.toFixed(2)} s</dd></div>
+              <div><dt>Pandas CPU</dt><dd className="ws-mono">{benchmark.pandas.toFixed(2)} s</dd></div>
+              <div><dt>Benchmark speedup</dt><dd className="ws-mono">{(benchmark.pandas / benchmark.cudf).toFixed(2)}×</dd></div>
+            </dl>
+            {benchmark.unverified && <p className="ws-text">Unverified provenance · benchmark_results.csv</p>}
+          </div> : <p className="ws-state">Benchmark unavailable.</p>}
+        </section>
       </div>
     </div>
-  );
+  </div>;
 }
