@@ -75,6 +75,7 @@ function CaseTimeline({ timeline }) {
             <time dateTime={event.recorded_at}>{new Date(event.recorded_at).toLocaleString()}</time>
             {event.actor_user_id && ` · ${event.actor_user_id === 'system:case-agent' ? 'Case worker' : event.actor_user_id}`}
             {event.details.evidence_version && ` · Evidence version ${event.details.evidence_version}`}
+            {event.details.steps?.length > 0 && ` · ${event.details.steps.length} step(s)`}
             {event.details.reason && ` · ${event.details.reason.replaceAll('_', ' ')}`}
           </p>
         </li>)}
@@ -210,31 +211,60 @@ export default function InvoiceCase({ reconciliationId, vendorDraft, sandbox }) 
             <button type="button" className={button} disabled={busy}
               onClick={() => run(signal => api.signOffCase(invoiceCase.id, invoiceCase.evidence_version, signal))}>Sign off and close</button>}
         </div>
-        {invoiceCase.investigation?.evidence_version === invoiceCase.evidence_version && <div className="mt-4 text-sm">
-          <h3 className="font-semibold">Investigation</h3>
-          <p>{agentActions[invoiceCase.investigation.action]} · {({ gemini: 'Gemini planner', fixture: 'Scripted fixture planner',
-            rules: 'Rule-based planner' })[invoiceCase.investigation.source]}</p>
-          {invoiceCase.investigation.action === 'assign_internal_review' &&
-            invoiceCase.evidence.at(-1).record.mismatch_type === 'DUPLICATE_CLAIM' &&
-            <p>Check the extra claim and upload a corrected Purchase Register for the same filing period.</p>}
-          {invoiceCase.investigation.memory && <p>Playbook revision {invoiceCase.investigation.memory.revision} · Approved by {invoiceCase.investigation.memory.approved_by}</p>}
-          {requestedKinds.length > 0 && <>
-            <p>Request the {requestedKinds.map(kind => documentLabels[kind]).join(' and ')} for {documentRequest?.filing_period || 'the confirmed filing period'}.</p>
-            {invoiceCase.close_period_id && <button type="button" className={button} aria-expanded={showIntake}
-              onClick={() => setShowIntake(value => !value)}>{showIntake ? 'Hide document requests' : 'Open document requests'}</button>}
-            {showIntake && invoiceCase.close_period_id &&
-              <IntakeRequestsPanel key={requestedKinds.join(',')} suggestedKinds={requestedKinds}
-                period={{ id: invoiceCase.close_period_id, client_gstin: invoiceCase.client_gstin }} />}
-          </>}
-          <details>
-            <summary>Tool results</summary>
-            <ol className="list-decimal pl-5">{invoiceCase.investigation.trace.map(step => <li key={step.tool}>
-              {step.tool.replaceAll('_', ' ')} · {step.tool === 'inspect_outreach'
-                ? <OutreachToolResult result={step.result} />
-                : <code className="break-all">{JSON.stringify(step.result)}</code>}
-            </li>)}</ol>
-          </details>
-        </div>}
+        {invoiceCase.investigation?.evidence_version === invoiceCase.evidence_version && (() => {
+          const inv = invoiceCase.investigation;
+          const stepSourceLabels = { gemini: 'Gemini', fixture: 'Scripted', scripted: 'Scripted', rules: 'Rule-based fallback' };
+          const steps = Array.isArray(inv.steps) && inv.steps.length
+            ? inv.steps
+            : (inv.trace || []).map((entry, idx) => ({
+              step: idx + 1, tool: entry.tool, args: {}, summary: '', source: inv.source, result: entry.result,
+            }));
+          return (
+            <div className="mt-4 text-sm space-y-2">
+              <h3 className="font-semibold">Investigation</h3>
+              <p>{agentActions[inv.action]} · {({ gemini: 'Gemini planner', fixture: 'Scripted fixture planner',
+                scripted: 'Scripted fixture planner', rules: 'Rule-based planner' })[inv.source]}</p>
+              {inv.action === 'assign_internal_review' &&
+                invoiceCase.evidence.at(-1).record.mismatch_type === 'DUPLICATE_CLAIM' &&
+                <p>Check the extra claim and upload a corrected Purchase Register for the same filing period.</p>}
+              {inv.memory && <p>Playbook revision {inv.memory.revision} · Approved by {inv.memory.approved_by}</p>}
+              {requestedKinds.length > 0 && <>
+                <p>Request the {requestedKinds.map(kind => documentLabels[kind]).join(' and ')} for {documentRequest?.filing_period || 'the confirmed filing period'}.</p>
+                {invoiceCase.close_period_id && <button type="button" className={button} aria-expanded={showIntake}
+                  onClick={() => setShowIntake(value => !value)}>{showIntake ? 'Hide document requests' : 'Open document requests'}</button>}
+                {showIntake && invoiceCase.close_period_id &&
+                  <IntakeRequestsPanel key={requestedKinds.join(',')} suggestedKinds={requestedKinds}
+                    period={{ id: invoiceCase.close_period_id, client_gstin: invoiceCase.client_gstin }} />}
+              </>}
+              <details>
+                <summary className="cursor-pointer font-medium">Tool results</summary>
+                <ol className="mt-2 space-y-2 border-l border-ink/20 pl-3 text-xs sm:text-sm">
+                  {steps.map(entry => {
+                    const provenance = stepSourceLabels[entry.source] || 'Rule-based fallback';
+                    const argKeys = entry.args && typeof entry.args === 'object' ? Object.keys(entry.args) : [];
+                    return (
+                      <li key={`${entry.step}:${entry.tool}`} className="bg-ink-5 p-2.5 space-y-1 break-words">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold">
+                            Step {entry.step} · {entry.tool.replaceAll('_', ' ')}
+                            {argKeys.length > 0 && ` (${argKeys.map(k => `${k}: ${entry.args[k]}`).join(', ')})`}
+                          </span>
+                          <span className="border border-ink/25 bg-paper px-1.5 py-0.5 text-[11px] font-mono">
+                            {provenance}
+                          </span>
+                        </div>
+                        {entry.summary && <p className="text-ink-75">{entry.summary}</p>}
+                        {entry.tool === 'inspect_outreach'
+                          ? <p><OutreachToolResult result={entry.result} /></p>
+                          : <code className="block break-all text-[11px] text-ink-65">{JSON.stringify(entry.result)}</code>}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </details>
+            </div>
+          );
+        })()}
         <FirmMemoryPanel memory={invoiceCase.memory} canEdit={invoiceCase.can_sign_off} busy={busy}
           save={record => run(signal => api.updateCaseMemory(invoiceCase.id, record, signal))} />
         {invoiceCase.outreach && <div className="mt-5 text-sm space-y-2">

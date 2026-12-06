@@ -51,11 +51,14 @@ export function closePackSections(pack) {
         `${message.kind === 'first' ? 'First email' : 'Reminder'} | ${readable(message.state)} | Scheduled ${utc(message.due_at)}`,
         display(message.body),
       ]),
-      ...(work.events ?? []).map(event => {
-        const { message_kind, state, action, reason } = event.details ?? {};
-        return [`Event ${event.event_number}`, utc(event.recorded_at),
+      ...(work.events ?? []).flatMap(event => {
+        const { message_kind, state, action, reason, steps } = event.details ?? {};
+        const headline = [`Event ${event.event_number}`, utc(event.recorded_at),
           message_kind === 'first' ? 'first email' : readable(message_kind || event.kind),
           ...[state, action, reason].filter(Boolean).map(readable)].join(' | ');
+        const stepLines = Array.isArray(steps) ? steps.map(entry =>
+          `  Step ${entry.step} | ${readable(entry.tool)} | ${entry.source || ''} | ${display(entry.summary)}`) : [];
+        return [headline, ...stepLines];
       }),
     ])],
     ['Reconciliation rows', pack.rows.map(row => [
