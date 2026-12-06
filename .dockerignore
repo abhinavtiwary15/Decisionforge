@@ -1,0 +1,15 @@
+node_modules
+dist
+.git
+.env
+.env.*
+!.env.example
+*.sqlite*
+data/*.json
+data/local-*
+AUDIT_REPORT*.md
+artifacts
+scratch
+tmp
+__pycache__
+*.pyc

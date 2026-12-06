@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: decisionforge-demo
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: AUTH_MODE
+        value: open
+      - key: DECISIONFORGE_SERVE_WEB
+        value: "true"
+      - key: DECISIONFORGE_BIND_HOST
+        value: "0.0.0.0"
+      - key: DECISIONFORGE_DATA_DIR
+        value: /tmp/decisionforge-data
+      - key: BIGQUERY_PROJECT_ID
+        value: ""
+      - key: BIGQUERY_DATASET
+        value: ""
