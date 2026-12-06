@@ -56,3 +56,21 @@ data/local-outreach/
 backups/
 *.backup/
 .decisionforge-offboard-*/
+
+# Audit reports and generated/archived docs
+AUDIT_REPORT*.md
+docs/screens/
+docs/charts/
+
+# Local runtime state and legacy cache files
+data/explanation_cache.json
+data/communication_cache.json
+data/client_registry.json
+data/client_registry.json.lock
+data/client_column_mappings.json
+
+# Editor, coverage, and log artifacts
+.vscode/
+.idea/
+coverage/
+*.log
