@@ -134,7 +134,7 @@ test('D02 web labels come from provenance and legacy disk caches are inactive', 
   const invoice = readFileSync('src/pages/InvoiceDetail.jsx', 'utf8');
   const review = readFileSync('src/pages/MismatchDetection.jsx', 'utf8');
   assert.doesNotMatch(invoice + review, /AI-generated grounded draft|AI-grounded analysis/);
-  assert.match(invoice, /sourceLabel\s*=\s*value\s*=>\s*value\s*===\s*"gemini"\s*\?\s*"Gemini"\s*:\s*value\s*===\s*"template"\s*\?\s*"Rule-based template"/);
+  assert.match(invoice, /const sourceLabel = value => value === ["']gemini["'] \? ["']Gemini["'] : value === ["']template["'] \? ["']Rule-based template["'] : ["']Source unavailable["']/);
   assert.match(invoice, /sourceLabel\(draftProvenance\?\.source\)/);
   assert.match(invoice, /sourceLabel\(detail\.explanation_source\)/);
   assert.doesNotMatch(readFileSync('pipeline/aiService.js', 'utf8'), /(?:communication|explanation)_cache\.json/);
