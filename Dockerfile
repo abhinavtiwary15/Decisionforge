@@ -1,6 +1,6 @@
 FROM node:24-bookworm-slim AS node_base
 
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 COPY --from=node_base /usr/local/bin/node /usr/local/bin/node
 COPY --from=node_base /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \

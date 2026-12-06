@@ -6,15 +6,24 @@ services:
     plan: free
     healthCheckPath: /api/health
     envVars:
+      # Open demo mode is strictly for synthetic hackathon demo data; never enable on customer tenants.
       - key: AUTH_MODE
         value: open
+      - key: NODE_ENV
+        value: production
       - key: DECISIONFORGE_SERVE_WEB
         value: "true"
       - key: DECISIONFORGE_BIND_HOST
         value: "0.0.0.0"
       - key: DECISIONFORGE_DATA_DIR
         value: /tmp/decisionforge-data
+      - key: DECISIONFORGE_PYTHON
+        value: python3
       - key: BIGQUERY_PROJECT_ID
-        value: ""
+        sync: false
       - key: BIGQUERY_DATASET
-        value: ""
+        sync: false
+      - key: BIGQUERY_CREDENTIALS
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
