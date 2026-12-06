@@ -394,3 +394,169 @@ test('F-011 auto-created and carried-forward periods default reviewer to creatin
   const panelSource = await fs.readFile('src/pages/ClosePackPanel.jsx', 'utf8');
   assert.match(panelSource, /Assign a CA reviewer/);
 });
+
+test('multi-step trace, case_events, close pack history, and tenant-scoped vendor history / prior period status', async t => {
+  const { openImportStore } = require('../server/import-store');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'df-multi-trace-'));
+  const clientA = '27AAAAA0000A1Z5';
+  const clientB = '29BBBBB1111B2Z6';
+  const sharedVendor = '07CCCCC2222C1Z3';
+  const caA = 'trace-ca-a-' + 'a'.repeat(16);
+  const caB = 'trace-ca-b-' + 'b'.repeat(16);
+  const recA1 = 'a1'.repeat(32);
+  const recA2 = 'a2'.repeat(32);
+  const recB1 = 'b1'.repeat(32);
+
+  const prior = {
+    VERCEL: process.env.VERCEL,
+    DEMO_MODE: process.env.DEMO_MODE,
+    BIGQUERY_PROJECT_ID: process.env.BIGQUERY_PROJECT_ID,
+    DECISIONFORGE_TENANT: process.env.DECISIONFORGE_TENANT,
+    DECISIONFORGE_DATA_DIR: process.env.DECISIONFORGE_DATA_DIR,
+    ACCESS_USERS_JSON: process.env.ACCESS_USERS_JSON,
+    AUTH_MODE: process.env.AUTH_MODE,
+  };
+  Object.assign(process.env, {
+    VERCEL: '',
+    DEMO_MODE: 'false',
+    BIGQUERY_PROJECT_ID: '',
+    DECISIONFORGE_TENANT: 'firm-a',
+    DECISIONFORGE_DATA_DIR: dir,
+    AUTH_MODE: 'token',
+    ACCESS_USERS_JSON: JSON.stringify([
+      { ...user(caA, 'firm-a', [clientA]), user_id: 'ca-a', case_role: 'ca' },
+      { ...user(caB, 'firm-b', [clientB]), user_id: 'ca-b', case_role: 'ca' },
+    ]),
+  });
+  t.after(async () => {
+    for (const [k, v] of Object.entries(prior)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  // Populate firm-a imports for 2026-04 and 2026-05 (with vendor mismatches) and firm-b imports in separate tenant
+  const impDir = path.join(dir, 'local-imports');
+  const storeA = openImportStore(impDir, 'firm-a');
+  const rowA1 = {
+    reconciliation_id: recA1, client_gstin: clientA, vendor_gstin: sharedVendor, vendor_name: 'Vendor One',
+    invoice_number: 'INV-REPEAT', mismatch_type: 'MISSING_IN_2B', risk_label: 'HIGH', itc_at_risk: 1000,
+    pr_invoice_date: '2026-04-10', filing_period: '2026-04',
+  };
+  const rowA2 = {
+    reconciliation_id: recA2, client_gstin: clientA, vendor_gstin: sharedVendor, vendor_name: 'Vendor One',
+    invoice_number: 'INV-REPEAT', mismatch_type: 'MISSING_IN_2B', risk_label: 'HIGH', itc_at_risk: 1000,
+    pr_invoice_date: '2026-05-10', filing_period: '2026-05',
+  };
+  const rowA3 = {
+    reconciliation_id: 'a3'.repeat(32), client_gstin: clientA, vendor_gstin: sharedVendor, vendor_name: 'Vendor One',
+    invoice_number: 'INV-CLEAN', mismatch_type: 'CLEAN_MATCH', risk_label: 'NONE', itc_at_risk: 0,
+    pr_invoice_date: '2026-05-11', filing_period: '2026-05', invoice_id: 'pr-a3', gstr2b_id: 'b2b-a3',
+  };
+  try {
+    const p4 = storeA.stage(clientA, 'pr', {}, 'pr-4');
+    const b4 = storeA.stage(clientA, 'gstr2b', {}, '2b-4');
+    storeA.commit(clientA, p4.id, [], { filing_period: '2026-04' }, false);
+    storeA.commit(clientA, b4.id, [], { filing_period: '2026-04' }, false);
+    const j4 = storeA.claim();
+    storeA.finish(j4.id, j4.lease, { rows: [rowA1], summary: { clean_matches: 0, mismatches: 1, data_quality: 0, itc_at_risk_cents: 100000 } }, null);
+
+    const p5 = storeA.stage(clientA, 'pr', {}, 'pr-5');
+    const b5 = storeA.stage(clientA, 'gstr2b', {}, '2b-5');
+    storeA.commit(clientA, p5.id, [], { filing_period: '2026-05' }, false);
+    storeA.commit(clientA, b5.id, [], { filing_period: '2026-05' }, false);
+    const j5 = storeA.claim();
+    storeA.finish(j5.id, j5.lease, { rows: [rowA2, rowA3], summary: { clean_matches: 1, mismatches: 1, data_quality: 0, itc_at_risk_cents: 100000 } }, null);
+
+    // Cross-tenant isolation check directly on import-store vendorPeriodHistory
+    const historyA = storeA.vendorPeriodHistory('firm-a', clientA, '2026-05', sharedVendor);
+    assert.deepEqual(historyA, {
+      total_invoices: 2, clean_matches: 1, mismatches: 1,
+      missing_in_2b: 1, amount_mismatches: 0, timing_differences: 0, duplicate_claims: 0,
+    });
+    assert.equal(storeA.vendorPeriodHistory('firm-b', clientA, '2026-05', sharedVendor), null);
+  } finally {
+    storeA.close();
+  }
+
+  const storeB = openImportStore(impDir, 'firm-b');
+  try {
+    const pb = storeB.stage(clientB, 'pr', {}, 'pr-b');
+    const bb = storeB.stage(clientB, 'gstr2b', {}, '2b-b');
+    storeB.commit(clientB, pb.id, [], { filing_period: '2026-05' }, false);
+    storeB.commit(clientB, bb.id, [], { filing_period: '2026-05' }, false);
+    const jb = storeB.claim();
+    storeB.finish(jb.id, jb.lease, { rows: [{
+      reconciliation_id: recB1, client_gstin: clientB, vendor_gstin: sharedVendor, vendor_name: 'Vendor One',
+      invoice_number: 'INV-OTHER', mismatch_type: 'AMOUNT_MISMATCH', risk_label: 'HIGH', itc_at_risk: 9999,
+      pr_invoice_date: '2026-05-12', filing_period: '2026-05',
+    }], summary: { clean_matches: 0, mismatches: 1, data_quality: 0, itc_at_risk_cents: 999900 } }, null);
+    assert.equal(storeB.vendorPeriodHistory('firm-b', clientB, '2026-05', sharedVendor).amount_mismatches, 1);
+    assert.equal(storeB.vendorPeriodHistory('firm-a', clientB, '2026-05', sharedVendor), null);
+  } finally {
+    storeB.close();
+  }
+
+  const stepOrder = ['inspect_statement', 'compare_invoice', 'get_case_summary', 'get_vendor_history', 'get_prior_period_status'];
+  const app = createApp({
+    dataDir: dir,
+    chooseCaseTool: async allowed => {
+      const next = stepOrder.find(name => allowed.includes(name));
+      if (next) return { role: 'model', parts: [{ functionCall: { name: next, args: {} } }] };
+      return { role: 'model', parts: [{ functionCall: { name: 'propose_next_action', args: { action: 'escalate' } } }] };
+    },
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    server.closeAllConnections?.();
+    await new Promise(res => server.close(res));
+    app.locals.close?.();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + server.address().port + '/api';
+  const req = async (route, tok, body) => {
+    const r = await fetch(base + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { ...authenticated({}, tok).headers, ...(body && { 'Content-Type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  // Open prior period case (2026-04), then current period case (2026-05) and run multi-step investigation
+  const c1 = await req('/cases', caA, { reconciliation_id: recA1 });
+  assert.equal(c1.status, 201);
+  const c2 = await req('/cases', caA, { reconciliation_id: recA2 });
+  assert.equal(c2.status, 201);
+  const inv = await req(`/cases/${c2.body.id}/investigate`, caA, {});
+  assert.equal(inv.status, 200);
+  const { investigation, timeline } = inv.body;
+  assert.equal(investigation.steps.length, 5);
+  assert.equal(investigation.steps[0].step, 1);
+  assert.equal(investigation.steps[4].tool, 'propose_next_action');
+  assert.deepEqual(investigation.steps[4].args, { action: 'escalate' });
+  const priorStep = investigation.steps.find(s => s.tool === 'get_prior_period_status');
+  const vendorStep = investigation.steps.find(s => s.tool === 'get_vendor_history');
+  assert.ok(vendorStep || priorStep);
+  if (vendorStep) assert.equal(vendorStep.result.missing_in_2b, 1);
+  if (priorStep) assert.equal(priorStep.result.open_in_prior_period, true);
+
+  const invEvent = timeline.events.find(e => e.kind === 'investigation_recorded');
+  assert.ok(Array.isArray(invEvent.details.steps));
+  assert.equal(invEvent.details.steps.length, 5);
+
+  // Tenant B cannot access Tenant A's case or persisted trace
+  assert.equal((await req(`/cases/${c2.body.id}`, caB)).status, 404);
+
+  // Close pack includes step history
+  const may = (await req('/close-periods', caA)).body.data.find(p => p.filing_period === '2026-05');
+  const pack = (await req(`/close-periods/${may.id}/pack`, caA)).body;
+  const packSign = await req(`/close-periods/${may.id}/pack/sign`, caA, { digest: pack.digest, disposition: 'Carry forward May' });
+  assert.equal(packSign.status, 201);
+  const signed = (await req(`/close-periods/${may.id}/pack/1`, caA)).body;
+  const packCase = signed.payload.cases.find(c => c.id === c2.body.id);
+  const packInvEvent = packCase.events.find(e => e.kind === 'investigation_recorded');
+  assert.equal(packInvEvent.details.steps.length, 5);
+});

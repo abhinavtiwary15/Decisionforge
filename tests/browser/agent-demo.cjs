@@ -115,6 +115,8 @@ test('a judge can run the bundled synthetic demonstration in Chrome', { timeout:
       return true;
     });
     await visible('First email sent · Reminder canceled · Supplier reply recorded');
+    await visible('Step 5');
+    await visible('Scripted');
     await click('Load unchanged statement');
     await visible('Latest evidence');
     await visible('Await fresh statement evidence');

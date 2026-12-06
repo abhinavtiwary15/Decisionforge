@@ -107,3 +107,90 @@ test('the outreach tool shares the investigation deadline with the other tools',
   assert.equal(result.source, 'rules');
   assert.equal(result.action, 'wait_for_statement');
 });
+
+test('multi-step loop enforces max 5 steps even when 6 read-only tools are available', async () => {
+  let calls = 0;
+  const result = await runCaseAgent({
+    invoice: { mismatch_type: 'MISSING_IN_2B', invoice_number: 'SENSITIVE-INV', invoice_id: 'SENSITIVE-PR', itc_at_risk: 5000 },
+    covered: true,
+    period: '2026-03',
+    outreach: {
+      recipient: 'secret-vendor@example.test',
+      subject: 'SECRET-SUBJECT',
+      reply_id: 'SECRET-REPLY-ID',
+      messages: [{ kind: 'first', state: 'sent', body: 'SECRET-BODY', thread_id: 'SECRET-THREAD' }],
+    },
+    caseSummary: { evidence_version: 1, case_status: 'open' },
+    vendorHistory: { total_invoices: 5, clean_matches: 2, mismatches: 3, missing_in_2b: 2, amount_mismatches: 1, timing_differences: 0, duplicate_claims: 0 },
+    priorPeriodStatus: { prior_cases: 1, open_in_prior_period: true, latest_prior_period: '2026-02', latest_status: 'open' },
+    choose: async (allowed, contents) => {
+      calls++;
+      assert.doesNotMatch(JSON.stringify(contents), /SENSITIVE-|secret-vendor|SECRET-/);
+      // On steps 1..4 always pick an unused read-only tool; on step 5 only terminal/propose_next_action are allowed.
+      const readOnly = ['inspect_statement', 'compare_invoice', 'inspect_outreach', 'get_case_summary', 'get_vendor_history', 'get_prior_period_status'];
+      const nextTool = readOnly.find(t => allowed.includes(t));
+      if (nextTool) return { role: 'model', parts: [{ functionCall: { name: nextTool, args: {} } }] };
+      const terminal = allowed.find(t => t !== 'propose_next_action');
+      return { role: 'model', parts: [{ functionCall: { name: 'propose_next_action', args: { action: terminal } } }] };
+    },
+  });
+  assert.equal(calls, 5);
+  assert.equal(result.steps.length, 5);
+  assert.equal(result.source, 'gemini');
+  assert.equal(result.action, 'wait_for_statement');
+  assert.equal(result.steps[4].tool, 'propose_next_action');
+  assert.deepEqual(result.steps[4].args, { action: 'wait_for_statement' });
+  assert.ok(result.steps.every(s => s.source === 'gemini' && typeof s.summary === 'string' && s.summary.length > 0));
+  assert.doesNotMatch(JSON.stringify(result), /SENSITIVE-|secret-vendor|SECRET-/);
+});
+
+test('multi-step loop rejects hostile selections (zero/multi/unknown/__proto__/invalid propose_next_action) and falls back mid-loop', async () => {
+  const baseInput = {
+    invoice: { mismatch_type: 'DUPLICATE_CLAIM', invoice_id: 'fx' },
+    covered: true,
+    period: '2026-03',
+    outreach: null,
+    caseSummary: { evidence_version: 1, case_status: 'open' },
+    vendorHistory: { total_invoices: 2, clean_matches: 1, mismatches: 1, missing_in_2b: 0, amount_mismatches: 0, timing_differences: 0, duplicate_claims: 1 },
+    priorPeriodStatus: { prior_cases: 0, open_in_prior_period: false, latest_prior_period: null, latest_status: null },
+  };
+
+  // Hostile payloads on step 1
+  const hostilePayloads = [
+    { role: 'model', parts: [{ text: 'zero tools' }] }, // zero-tool
+    { role: 'model', parts: [{ functionCall: { name: 'inspect_statement', args: {} } }, { functionCall: { name: 'compare_invoice', args: {} } }] }, // multi-tool
+    { role: 'model', parts: [{ functionCall: { name: 'send_email', args: {} } }] }, // mutating/unlisted tool
+    { role: 'model', parts: [{ functionCall: { name: 'inspect_statement', args: JSON.parse('{"__proto__":{"polluted":true}}') } }] }, // __proto__ injection
+    { role: 'model', parts: [{ functionCall: { name: 'propose_next_action', args: { action: 'request_ca_review' } } }] }, // invalid proposal for duplicate
+  ];
+
+  for (const bad of hostilePayloads) {
+    let calls = 0;
+    const res = await runCaseAgent({
+      ...baseInput,
+      choose: async () => {
+        calls++;
+        return bad;
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(res.source, 'rules');
+    assert.equal(res.action, 'assign_internal_review');
+    assert.ok(res.steps.every(s => s.source === 'rules'));
+  }
+
+  // Mid-loop Gemini error after step 1 succeeds: step 1 keeps source='gemini', remaining steps get source='rules', overall source='rules'
+  let stepCount = 0;
+  const midLoop = await runCaseAgent({
+    ...baseInput,
+    choose: async allowed => {
+      stepCount++;
+      if (stepCount === 1) return { role: 'model', parts: [{ functionCall: { name: allowed[0], args: {} } }] };
+      throw new Error('Upstream Gemini 503');
+    },
+  });
+  assert.equal(midLoop.source, 'rules');
+  assert.equal(midLoop.action, 'assign_internal_review');
+  assert.equal(midLoop.steps[0].source, 'gemini');
+  assert.equal(midLoop.steps.at(-1).source, 'rules');
+});
