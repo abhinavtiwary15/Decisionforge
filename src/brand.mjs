@@ -14,7 +14,7 @@ export const brand = {
   repositoryUrl: 'https://github.com/abhinavtiwary15/Decisionforge',
   logo: {
     favicon: '/favicon.png',
-    socialImage: '/decisionforge-social.png',
+    socialImage: '/finagent-social.png',
     socialImageAlt: `${name} financial reconciliation workspace`,
   },
 };

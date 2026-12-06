@@ -1,4 +1,4 @@
-# DecisionForge Python Dependencies
+# FinAgent Python Dependencies
 # ==================================
 # Core data processing & cloud analytics
 google-cloud-bigquery>=3.20.0

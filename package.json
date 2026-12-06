@@ -1,7 +1,7 @@
 {
-  "name": "decisionforge",
+  "name": "finagent",
   "version": "1.0.0",
-  "description": "",
+  "description": "FinAgent GST reconciliation, evidence-backed audit investigation, and period close workflow",
   "main": "index.js",
   "engines": {
     "node": "24.x"

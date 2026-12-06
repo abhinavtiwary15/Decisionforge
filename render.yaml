@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: decisionforge-demo
+    name: finagent-demo
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: free

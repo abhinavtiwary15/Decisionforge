@@ -74,7 +74,7 @@ test('the built app, authenticated API, and local Python readiness run on one or
     assert.ok(bundle.headers.get('content-security-policy'));
     await bundle.arrayBuffer();
     assert.equal((await fetch(base + '/favicon.png')).status, 200);
-    assert.equal((await fetch(base + '/decisionforge-social.png')).status, 200);
+    assert.equal((await fetch(base + '/finagent-social.png')).status, 200);
     const spaFallback = await fetch(base + '/unmatched-route');
     assert.equal(spaFallback.status, 200);
     assert.match(spaFallback.headers.get('content-type') || '', /text\/html/);
@@ -125,7 +125,7 @@ test('an HTTPS gateway preserves scoped client intake and reconciliation across 
     const openssl = process.env.OPENSSL_PATH || (process.platform === 'win32'
       ? path.join(process.env.ProgramFiles || 'C:/Program Files', 'Git', 'usr', 'bin', 'openssl.exe') : 'openssl');
     execFileSync(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-      '-subj', '/CN=DecisionForge Pilot Fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
+      '-subj', '/CN=FinAgent Pilot Fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
       '-keyout', keyFile, '-out', certFile], { stdio: 'pipe', windowsHide: true, timeout: 8000 });
     const [key, cert] = await Promise.all([fs.readFile(keyFile), fs.readFile(certFile)]);
     gateway = https.createServer({ key, cert }, (req, res) => {

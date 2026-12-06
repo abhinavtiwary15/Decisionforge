@@ -51,7 +51,7 @@ VENDOR_FIRST_NAMES = [
 ]
 
 CLIENT_NAMES = [
-    "DecisionForge Corp", "OmniCorp India", "TechnoCraft Ltd", "CoreSystems Pvt Ltd",
+    "FinAgent Corp", "OmniCorp India", "TechnoCraft Ltd", "CoreSystems Pvt Ltd",
     "EvolveTech Solutions", "FuturePrime Industries", "DeltaRetail", "LogiChain India",
     "InnovaWeb Services", "NexaRetailers", "GlobalTrade Link", "SmartWorks Solutions",
     "Intellect Partners", "Aura Enterprises", "SpectraLogistics", "UnitedDistributors",
