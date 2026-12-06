@@ -14,11 +14,13 @@ test('H01/H02 report has an empty state and gates export on available data', () 
 test('H04/G05 dashboard omits invented periods and shows all mismatch classes in scope', () => {
   const dashboard = source('pages/DashboardOverview.jsx');
   assert.doesNotMatch(dashboard, /month: '2026-0[123]'/);
-  assert.match(dashboard, /No trend data for the selected scope/);
-  const kpi = dashboard.slice(dashboard.indexOf('const mismatchCount'), dashboard.indexOf('const classifiedCount'));
+  assert.match(dashboard, /No dated filing periods for this scope/);
+  const kpi = dashboard.slice(dashboard.indexOf('const categories'), dashboard.indexOf('const categories') + 600);
+  const kpiTotals = dashboard.slice(dashboard.indexOf('const distribution'), dashboard.indexOf('const exposure'));
   assert.match(kpi, /timing_difference_count/);
   assert.match(kpi, /missing_in_register_count/);
-  assert.match(dashboard, /\$\{displayedFlags.length\} flags/);
+  assert.match(kpiTotals, /const mismatches = distribution\.reduce/);
+  assert.match(dashboard, /formatCount\(flags\.length\) \+ ' flags in this scope\.'/);
 });
 
 test('H05/H06 attribution needs a preparer and the browser clock is not a score date', () => {
