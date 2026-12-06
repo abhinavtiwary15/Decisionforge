@@ -163,3 +163,16 @@ to verify them without cloud access. Legacy files gain stable source ordinals du
 The canonical BigQuery view SQL and recipient migration are documented in [docs/DECISIONS.md](docs/DECISIONS.md). `python scripts/recreate_all_views.py` prints the view migration for review. Run migrations separately with an authorized operator and verify access before enabling customer data.
 
 CSV and PDF exports use the active data scope. The included Noto Sans Devanagari font is distributed under its bundled SIL Open Font License. [Font source](https://github.com/google/fonts/tree/main/ofl/notosansdevanagari)
+
+## License
+
+FinAgent is licensed under the [MIT License](LICENSE).
+
+### Third-party assets
+
+Runtime frontend, font, icon, and backend packages declare the following licenses in their installed `package.json` metadata (or bundled font license files):
+
+- **Fonts (NPM & bundled):** `@fontsource-variable/fraunces` (`OFL-1.1`), `@fontsource/ibm-plex-mono` (`OFL-1.1`), `@fontsource/ibm-plex-sans` (`OFL-1.1`), plus self-hosted `Cormorant Garamond`, `Manrope`, and `Noto Sans Devanagari` under `public/fonts/OFL-*.txt` (SIL Open Font License 1.1).
+- **Icons & UI / 3D / Charts:** `material-symbols` (`Apache-2.0`), `lucide-react` (`ISC`), `react` / `react-dom` (`MIT`), `three` (`MIT`), `@react-three/fiber` (`MIT`), `@react-three/drei` (`MIT`), `recharts` (`MIT`), `lenis` (`MIT`).
+- **Backend & Data Packages:** `@google-cloud/bigquery` (`Apache-2.0`), `express` (`MIT`), `cors` (`MIT`), `csv-parse` (`MIT`), `multer` (`MIT`), `pdfkit` (`MIT`).
+- **Animation (`gsap`):** `gsap` (`3.15.1`) is governed by its own non-MIT custom license declared as `"Standard 'no charge' license: https://gsap.com/standard-license."` rather than an OSI open-source license; review those terms before commercial redistribution.
